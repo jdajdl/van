@@ -1,7 +1,7 @@
 {
-  "name": "Niveleur van",
-  "short_name": "Niveleur",
-  "description": "Mise à niveau rapide d'un van avec 2 cales",
+  "name": "HoshiVan",
+  "short_name": "HoshiVan",
+  "description": "Checklists, alertes d'entretien et niveleur pour le van",
   "lang": "fr",
   "start_url": "./index.html",
   "scope": "./",
@@ -12,5 +12,10 @@
   "icons": [
     { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
     { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Niveleur", "url": "./niveleur.html", "icons": [{ "src": "icon-192.png", "sizes": "192x192" }] },
+    { "name": "Checklists", "url": "./index.html#checklists", "icons": [{ "src": "icon-192.png", "sizes": "192x192" }] },
+    { "name": "Alertes", "url": "./index.html#alertes", "icons": [{ "src": "icon-192.png", "sizes": "192x192" }] }
   ]
 }
