@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- Icône HoshiVan : « hoshi » (星) = étoile. Le van à toit relevable roule sous un ciel étoilé,
+       devant les montagnes. Fond plein (icône « maskable ») ; l'essentiel tient dans le cercle central. -->
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0B1430"/>
+      <stop offset=".62" stop-color="#1E2F5C"/>
+      <stop offset="1" stop-color="#3A3F6E"/>
+    </linearGradient>
+    <radialGradient id="glow" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#FFD66B" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#FFD66B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="star" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFF1B8"/>
+      <stop offset="1" stop-color="#FFB938"/>
+    </linearGradient>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F4F7FB"/>
+      <stop offset="1" stop-color="#C9D3E0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- ciel -->
+  <rect width="512" height="512" fill="url(#sky)"/>
+
+  <!-- petites étoiles -->
+  <g fill="#EAF0F6">
+    <circle cx="96" cy="118" r="3.2" opacity=".9"/>
+    <circle cx="150" cy="78" r="2.2" opacity=".7"/>
+    <circle cx="232" cy="104" r="2.6" opacity=".8"/>
+    <circle cx="300" cy="62" r="2" opacity=".6"/>
+    <circle cx="420" cy="150" r="2.4" opacity=".7"/>
+    <circle cx="118" cy="196" r="2" opacity=".6"/>
+    <circle cx="452" cy="236" r="2.6" opacity=".8"/>
+    <circle cx="64" cy="250" r="2.2" opacity=".55"/>
+    <path d="M196 160 l3 7 7 3 -7 3 -3 7 -3 -7 -7 -3 7 -3z" opacity=".85"/>
+    <path d="M404 92 l2.4 5.6 5.6 2.4 -5.6 2.4 -2.4 5.6 -2.4 -5.6 -5.6 -2.4 5.6 -2.4z" opacity=".8"/>
+  </g>
+
+  <!-- la grande étoile (hoshi) avec son halo -->
+  <circle cx="330" cy="150" r="92" fill="url(#glow)"/>
+  <path fill="url(#star)" stroke="#FFF6D6" stroke-width="3" stroke-linejoin="round"
+    d="M330 92 L346.5 131.5 L389 135 L356.5 162.5 L366.5 204 L330 182 L293.5 204 L303.5 162.5 L271 135 L313.5 131.5 Z"/>
+
+  <!-- montagnes (le Grésivaudan n'est pas loin) -->
+  <path fill="#26345F" d="M0 300 L58 252 L112 300 L170 330 L240 312 L320 330 L392 296 L452 248 L512 292 L512 512 L0 512Z"/>
+  <path fill="#EAF0F6" opacity=".85" d="M58 252 L80 270 L68 268 L58 278 L48 268 L36 270Z"/>
+  <path fill="#EAF0F6" opacity=".85" d="M452 248 L474 266 L462 264 L452 274 L442 264 L430 266Z"/>
+  <path fill="#1A2546" d="M0 392 L96 360 L210 384 L330 356 L440 380 L512 366 L512 512 L0 512Z"/>
+
+  <!-- route -->
+  <rect x="0" y="420" width="512" height="92" fill="#121A2E"/>
+  <g fill="#FFB938" opacity=".9">
+    <rect x="22" y="452" width="46" height="7" rx="3.5"/>
+    <rect x="118" y="452" width="46" height="7" rx="3.5"/>
+    <rect x="214" y="452" width="46" height="7" rx="3.5"/>
+    <rect x="310" y="452" width="46" height="7" rx="3.5"/>
+    <rect x="406" y="452" width="46" height="7" rx="3.5"/>
+  </g>
+
+  <!-- le van (profil, avant à droite), toit relevable ouvert -->
+  <g>
+    <!-- ombre -->
+    <ellipse cx="258" cy="430" rx="160" ry="10" fill="#000" opacity=".35"/>
+    <!-- toit relevable (toile) -->
+    <path d="M120 300 L120 276 L330 288 L330 300 Z" fill="#E8705B"/>
+    <path d="M120 276 L330 288" stroke="#F4F7FB" stroke-width="5" stroke-linecap="round"/>
+    <!-- carrosserie -->
+    <path fill="url(#body)" d="
+      M112 304 Q112 298 120 298 L336 298 Q352 298 364 312 L398 350
+      Q410 356 412 368 L414 402 Q414 414 402 414 L118 414 Q104 414 104 400 L104 312 Q104 304 112 304 Z"/>
+    <!-- bande déco -->
+    <path d="M104 384 L414 384 L414 394 L104 394 Z" fill="#5FD08A"/>
+    <!-- vitres -->
+    <path fill="#2A3B66" d="M338 312 L362 338 Q366 344 358 344 L334 344 Q328 344 328 338 L328 318 Q328 312 338 312 Z"/>
+    <rect x="248" y="314" width="66" height="30" rx="7" fill="#2A3B66"/>
+    <rect x="134" y="314" width="96" height="30" rx="7" fill="#2A3B66"/>
+    <!-- petite lueur chaude dans la cellule -->
+    <rect x="140" y="320" width="40" height="18" rx="5" fill="#FFD66B" opacity=".55"/>
+    <!-- portière coulissante -->
+    <path d="M240 304 L240 380" stroke="#AEB9C8" stroke-width="2.5"/>
+    <!-- phare -->
+    <path d="M400 360 L412 362 L413 374 L402 372 Z" fill="#FFF1B8"/>
+    <!-- roues -->
+    <g>
+      <circle cx="170" cy="414" r="30" fill="#151B26"/>
+      <circle cx="170" cy="414" r="13" fill="#8A97A5"/>
+      <circle cx="350" cy="414" r="30" fill="#151B26"/>
+      <circle cx="350" cy="414" r="13" fill="#8A97A5"/>
+    </g>
+  </g>
+
+  <!-- cachet japonais 星 (hoshi = étoile) -->
+  <g transform="translate(112 168) rotate(-6)">
+    <rect x="-30" y="-30" width="60" height="60" rx="9" fill="#D9473A"/>
+    <rect x="-24" y="-24" width="48" height="48" rx="5" fill="none" stroke="#FBE3DC" stroke-width="2"/>
+    <text x="0" y="14" text-anchor="middle" font-family="Noto Serif CJK JP, Noto Serif CJK SC, serif" font-weight="700" font-size="40" fill="#FBE3DC">星</text>
+  </g>
+</svg>
