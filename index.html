@@ -1,747 +1,564 @@
 <!DOCTYPE html>
 <!-- ===================================================================================
-     NIVELEUR VAN — application PWA de mise à niveau d'un van avec des cales
+     HOSHIVAN — application PWA du van (Bavaria Mini-Camp sur Renault Trafic)
      -----------------------------------------------------------------------------------
-     PRINCIPE : on pose le téléphone à plat sur le sol du van. Les capteurs donnent
-     deux angles : le ROULIS (penché gauche/droite) et le TANGAGE (penché avant/arrière).
-     À partir de l'empattement et de la voie du van, l'app calcule où placer les cales
-     et de quelle hauteur, puis l'affiche sur un dessin du van vu de dessus.
+     4 onglets :
+       • Accueil    : ce qui est à faire bientôt + avancement des checklists
+       • Checklists : listes à cocher, sauvegardées (hivernage, départ, retour…)
+       • Alertes    : rappels datés ou périodiques (démarrage moteur, étanchéité, CT…)
+       • Niveleur   : ouvre niveleur.html (le niveleur existant, inchangé)
 
-     ARCHITECTURE DU FICHIER (tout est dans ce seul fichier) :
-       1. <head>   : méta PWA (installable, plein écran, thème sombre)
-       2. <style>  : tout le CSS (variables de couleur, mise en page, dessin du van)
-       3. <body>   : l'écran principal (le van = niveau à bulle) + la feuille "Paramètres"
-       4. <script> : toute la logique (capteurs, calcul physique, affichage)
+     DONNÉES : tout est stocké dans le navigateur du téléphone (localStorage, clé
+     "hoshivan-data"). Rien ne part sur un serveur. Pense à exporter une sauvegarde
+     (Réglages > Exporter) : vider les données du navigateur efface tout.
 
-     FICHIERS VOISINS (nécessaires à la PWA, non modifiés ici) :
-       manifest.webmanifest (infos d'installation), sw.js (cache hors-ligne), icônes PNG.
+     NOTIFICATIONS : une PWA sans serveur ne peut pas réveiller le téléphone à une date
+     précise. L'app notifie donc à l'ouverture (et affiche un badge sur l'icône si le
+     téléphone le permet). Pour des rappels garantis, chaque alerte s'exporte dans
+     l'agenda du téléphone (.ics), avec répétition et rappel.
+
+     FICHIERS VOISINS : niveleur.html, manifest.webmanifest, sw.js (cache hors-ligne), icônes.
      ==================================================================================== -->
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<!-- viewport-fit=cover : l'app occupe tout l'écran, y compris derrière l'encoche -->
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<!-- couleur de la barre système (thème sombre) -->
 <meta name="theme-color" content="#0E1319">
-<title>Niveleur van</title>
-<!-- Manifest PWA : rend l'app installable ("Ajouter à l'écran d'accueil") -->
+<title>HoshiVan</title>
 <link rel="manifest" href="manifest.webmanifest">
-<!-- Ces méta permettent le mode "application plein écran" une fois installée -->
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Niveleur">
+<meta name="apple-mobile-web-app-title" content="HoshiVan">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" href="icon-192.png">
 <style>
-  /* ---------------------------------------------------------------------------
-     VARIABLES DE COULEUR ET DE POLICE
-     On centralise toutes les couleurs ici : changer une valeur la change partout.
-     --bg    = fond général (bleu-nuit)      --panel/--panel2 = panneaux
-     --ink   = texte principal               --mut/--faint    = textes atténués
-     --go    = vert "OK / de niveau"         --warn = orange "à caler"
-     --bad   = rouge "reste incliné"
-     --num   = police pour les chiffres      --sans = police du texte courant
-     --------------------------------------------------------------------------- */
+  /* Mêmes couleurs que le niveleur, pour que les deux écrans se ressemblent */
   :root{
     --bg:#0E1319; --panel:#161D26; --panel2:#1E2732; --line:#2A3542;
     --ink:#EAF0F6; --mut:#8A97A5; --faint:#5A6673;
-    --go:#5FD08A; --warn:#F0A64B; --bad:#E8705B;
+    --go:#5FD08A; --warn:#F0A64B; --bad:#E8705B; --info:#7FB2F0;
     --num:ui-monospace,'SF Mono','Segoe UI',system-ui,sans-serif;
     --sans:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
   }
-  *{box-sizing:border-box}                 /* les bordures/paddings sont inclus dans les largeurs */
-  html,body{margin:0;height:100%;overflow:hidden}
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
   body{background:var(--bg);color:var(--ink);font-family:var(--sans);-webkit-font-smoothing:antialiased;overscroll-behavior:none}
+  button,input,select,textarea{font:inherit;color:inherit}
+  a{color:inherit}
 
-  /* .app = conteneur plein écran, en colonne : en-tête / scène / bouton du bas.
-     height:100dvh = hauteur exacte de l'écran ; overflow:hidden = jamais de défilement.
-     Le padding réserve les zones sûres (encoche, barre du bas). */
-  .app{display:flex;flex-direction:column;height:100dvh;overflow:hidden;
-    padding:max(6px,env(safe-area-inset-top)) 14px calc(6px + env(safe-area-inset-bottom))}
-
-  /* EN-TÊTE : titre à gauche, bouton engrenage (Paramètres) à droite */
-  header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:2px 2px 2px}
-  .brand{font-family:var(--num);font-weight:700;font-size:15px;letter-spacing:.4px}
+  /* Structure : en-tête fixe / contenu qui défile / barre d'onglets en bas */
+  .app{display:flex;flex-direction:column;height:100dvh}
+  header.top{display:flex;align-items:center;justify-content:space-between;gap:10px;
+    padding:max(8px,env(safe-area-inset-top)) 16px 8px}
+  .brand{font-family:var(--num);font-weight:700;font-size:16px;letter-spacing:.4px}
   .brand span{color:var(--faint);font-weight:400}
-  .brand .ver{font-size:11px;letter-spacing:0}   /* numéro de version, discret */
-  .iconbtn{width:40px;height:40px;display:grid;place-items:center;border-radius:11px;border:1px solid var(--line);
-    background:var(--panel2);color:var(--ink);cursor:pointer}
-  .iconbtn:active{transform:translateY(1px)}
-  .iconbtn svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7}
+  main{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:4px 14px 18px}
+  .wrap{max-width:520px;margin:0 auto}
+  nav.tabs{display:flex;border-top:1px solid var(--line);background:var(--panel);
+    padding:4px 4px calc(4px + env(safe-area-inset-bottom))}
+  nav.tabs a{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 0;
+    text-decoration:none;color:var(--faint);font-size:11px;position:relative}
+  nav.tabs a.sel{color:var(--ink)}
+  nav.tabs svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+  nav.tabs .dot{position:absolute;top:3px;left:calc(50% + 7px);min-width:16px;height:16px;border-radius:8px;
+    background:var(--bad);color:#fff;font-size:10px;font-weight:700;display:none;place-items:center;padding:0 4px}
 
-  /* SCÈNE : la zone centrale. En colonne = le van (qui grandit), puis 2 lignes de texte.
-     .vanwrap prend toute la place restante (flex:1) et centre le van ; le van se
-     redimensionne pour tenir dans cette place (max-height:100%). C'est ce qui garantit
-     que TOUT tient à l'écran quel que soit le téléphone. */
-  .stage{flex:1;display:flex;flex-direction:column;align-items:center;min-height:0;gap:2px;overflow:hidden}
-  .vanwrap{flex:1 1 0;min-height:0;width:100%;display:flex;align-items:center;justify-content:center}
-  #van{max-width:min(88vw,400px);max-height:100%;width:auto;height:auto;touch-action:manipulation}
-  /* Ligne d'état sous le van ("Van de niveau", "Restera ~1°", etc.) + variantes de couleur */
-  .status-line{margin:0;font-size:13px;text-align:center;min-height:16px;color:var(--mut)}
-  .status-line.ok{color:var(--go)} .status-line.warn{color:var(--warn)} .status-line.bad{color:var(--bad)}
+  .iconbtn{width:38px;height:38px;display:grid;place-items:center;border-radius:11px;border:1px solid var(--line);
+    background:var(--panel2);color:var(--ink);cursor:pointer;text-decoration:none}
+  .iconbtn svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+  .iconbtn:active,button.act:active{transform:translateY(1px)}
 
-  /* PIED : le bouton d'action principal (activer capteurs / mesurer / reprendre) */
-  .dock{display:flex;gap:10px;padding-top:4px}
-  button.act{flex:1;font-family:var(--sans);font-size:14.5px;font-weight:600;cursor:pointer;border-radius:13px;
-    padding:12px;border:1px solid var(--line);background:var(--panel2);color:var(--ink)}
-  button.act:active{transform:translateY(1px)}
-  button.act.go{background:var(--go);color:#08130c;border-color:transparent}   /* bouton "vert" mis en avant */
+  h2{font-family:var(--num);font-size:13px;color:var(--mut);font-weight:600;margin:16px 2px 8px;letter-spacing:.3px;text-transform:uppercase}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:13px 14px;margin-bottom:10px}
+  .row{display:flex;align-items:center;gap:10px}
+  .grow{flex:1;min-width:0}
+  .muted{color:var(--mut);font-size:13px}
+  .faint{color:var(--faint);font-size:12px}
+  .empty{color:var(--faint);font-size:13.5px;text-align:center;padding:18px 8px}
 
-  /* -------- DESSIN DU VAN (éléments SVG) --------
-     Chaque "rôle" de roue a sa couleur, pilotée par une classe ajoutée en JS :
-       .hot      = roue à caler (orange)         .hotbad = idem mais reste incliné (rouge)
-       .fixe     = roue de référence (contour vert, on n'y touche pas)
-       .ignored  = roue ignorée (grise) + croix (.xcross) — elle pend sur la suspension
-       .susp     = ancien style (non utilisé actuellement)
-     .bnum/.bunit = le nombre (hauteur en cm) écrit sur le pneu.
-     .center-txt  = le texte "de niveau" au centre quand tout est bon. */
-  svg .body{fill:#131a22;stroke:var(--line);stroke-width:2.5}
-  svg .body.ok{stroke:var(--go)}                 /* contour vert du van quand de niveau */
-  svg .nose{fill:var(--faint)}                   /* petit triangle = avant du van */
-  svg .grid{stroke:#222c37;stroke-width:1}       /* croix de repère au centre */
-  svg .tol{fill:none;stroke:rgba(95,208,138,.5);stroke-width:1.5;stroke-dasharray:4 4}  /* cercle de tolérance */
-  svg .wheel{fill:#26323f}                        /* pneu au repos */
-  svg .wheel.hot{fill:var(--warn)} svg .wheel.hotbad{fill:var(--bad)}
-  svg .wheel.susp{fill:#1a2028;stroke:var(--faint);stroke-width:1.5;stroke-dasharray:3 3}
-  svg .wheel.fixe{fill:#131a22;stroke:var(--go);stroke-width:1.9}
-  svg .role-fixe .bnum{fill:var(--go);font-size:11px}    /* étiquette "fixe/réf" en vert */
-  svg .role-susp .bnum{fill:var(--faint);font-size:11px}
-  svg .wheel.ignored{fill:#3a4650;stroke:#5A6673;stroke-width:1.2}
-  svg .xcross line{stroke:#9aa6b3;stroke-width:2.6;stroke-linecap:round}   /* la croix sur la roue ignorée */
-  svg .bnum{fill:#0E1319;font-family:var(--num);font-weight:700;font-size:16px;text-anchor:middle}
-  svg .bunit{fill:#0E1319;font-family:var(--num);font-weight:600;font-size:9px;text-anchor:middle;opacity:.8}
-  svg .boff{fill:var(--warn);font-family:var(--num);font-weight:700;font-size:11px;text-anchor:middle}  /* décalage à appliquer à la cale la moins haute (sous le pneu) */
-  svg .center-txt{fill:var(--go);font-family:var(--num);font-weight:700;font-size:15px;text-anchor:middle}
+  button.act{font-size:14px;font-weight:600;cursor:pointer;border-radius:12px;padding:10px 14px;
+    border:1px solid var(--line);background:var(--panel2);color:var(--ink)}
+  button.act.go{background:var(--go);color:#08130c;border-color:transparent}
+  button.act.small{padding:7px 11px;font-size:13px;border-radius:10px}
+  button.act.danger{color:var(--bad)}
+  .btns{display:flex;gap:8px;flex-wrap:wrap}
 
-  /* -------- FEUILLE "PARAMÈTRES" (glisse depuis le bas) --------
-     position:fixed + translateY(100%) = cachée hors écran ; .open la fait monter. */
-  .sheet{position:fixed;inset:0;background:var(--bg);z-index:20;display:flex;flex-direction:column;
-    transform:translateY(100%);transition:transform .25s ease;padding:max(10px,env(safe-area-inset-top)) 16px calc(20px + env(safe-area-inset-bottom))}
-  .sheet.open{transform:translateY(0)}
-  .sheet header{padding-bottom:10px}
-  .sheet .title{font-family:var(--num);font-weight:700;font-size:17px}
-  .sheet .scroll{overflow-y:auto;-webkit-overflow-scrolling:touch}   /* le contenu des réglages défile */
-  /* Blocs, champs de saisie, sélecteurs et interrupteurs des réglages */
-  section{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:15px;margin-bottom:14px;max-width:460px;margin-left:auto;margin-right:auto}
-  .sec-title{font-family:var(--num);font-size:12.5px;color:var(--mut);margin:0 0 12px}
-  .fields{display:flex;gap:12px}.fields+.fields{margin-top:12px}.field{flex:1}.field.half{flex:0 0 calc(50% - 6px)}
-  label{display:block;font-size:12.5px;color:var(--mut);margin-bottom:6px}
-  .inp{display:flex;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:0 12px}
-  .inp:focus-within{border-color:var(--go)}
-  .inp input{width:100%;background:none;border:0;color:var(--ink);font-family:var(--num);font-size:18px;font-weight:500;padding:11px 0;outline:none;font-variant-numeric:tabular-nums}
-  .inp .u{color:var(--faint);font-size:13px;margin-left:6px}   /* l'unité (cm, °) à droite du champ */
-  .seg{display:flex;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:3px;margin-bottom:12px}
-  .seg button{flex:1;border:0;background:none;color:var(--mut);padding:9px;border-radius:7px;font-size:13.5px;cursor:pointer}
-  .seg button.sel{background:var(--panel2);color:var(--ink)}     /* onglet sélectionné (Capteur/Manuel) */
-  .toggles{display:flex;gap:8px;margin-top:4px}
-  .toggles button{flex:1;font-size:12.5px;color:var(--mut);padding:10px;border:1px solid var(--line);background:var(--panel2);border-radius:10px;cursor:pointer}
-  .toggles button.on{border-color:var(--warn);color:var(--warn)}  /* interrupteur d'inversion activé */
-  .live{margin-top:10px;font-size:12px;color:var(--faint);font-family:var(--num)}
-  .live b{color:var(--mut);font-weight:600}
-  details summary{cursor:pointer;color:var(--mut);font-size:13px;list-style:none;padding:4px 0}
-  details summary::-webkit-details-marker{display:none}
-  details summary::before{content:'+ ';color:var(--faint)} details[open] summary::before{content:'– '}
-  .note{font-size:12.5px;color:var(--mut);line-height:1.55}.note p{margin:8px 0}.note b{color:var(--ink)}
-  .saved{font-size:11.5px;color:var(--go);margin-top:8px;height:14px;opacity:0;transition:opacity .3s}.saved.show{opacity:1}
-  /* Respecte le réglage "réduire les animations" du téléphone */
+  /* Pastilles d'état d'une alerte */
+  .pill{font-family:var(--num);font-size:11.5px;font-weight:600;padding:3px 8px;border-radius:999px;white-space:nowrap;
+    border:1px solid var(--line);color:var(--mut)}
+  .pill.late{color:var(--bad);border-color:var(--bad)}
+  .pill.soon{color:var(--warn);border-color:var(--warn)}
+  .pill.ok{color:var(--go);border-color:rgba(95,208,138,.45)}
+  .pill.off{color:var(--faint)}
+
+  /* Barre de progression d'une checklist */
+  .bar{height:6px;border-radius:3px;background:var(--bg);overflow:hidden;margin-top:8px}
+  .bar i{display:block;height:100%;background:var(--go);border-radius:3px;transition:width .25s}
+
+  /* Liste de cases à cocher */
+  .items{list-style:none;margin:0;padding:0}
+  .items li{display:flex;align-items:flex-start;gap:12px;padding:11px 2px;border-bottom:1px solid var(--line)}
+  .items li:last-child{border-bottom:0}
+  .chk{flex:0 0 26px;height:26px;border-radius:8px;border:2px solid var(--faint);background:none;cursor:pointer;
+    display:grid;place-items:center;padding:0;margin-top:-1px}
+  .chk svg{width:16px;height:16px;fill:none;stroke:#08130c;stroke-width:3;opacity:0}
+  li.done .chk{background:var(--go);border-color:var(--go)}
+  li.done .chk svg{opacity:1}
+  li.done .itxt{color:var(--faint);text-decoration:line-through}
+  .itxt{font-size:15px;line-height:1.35;cursor:pointer}
+  .inote{font-size:12px;color:var(--faint);margin-top:3px;line-height:1.4}
+  .group{font-family:var(--num);font-size:11.5px;color:var(--info);padding:14px 2px 2px;text-transform:uppercase;letter-spacing:.4px;border-bottom:0!important}
+  .edit-only{display:none}
+  .editing .edit-only{display:flex}
+  .editing .chk{display:none}
+  .mini{border:0;background:none;color:var(--faint);cursor:pointer;padding:2px 4px;font-size:18px;line-height:1}
+
+  /* Feuille modale (formulaires) */
+  .sheet{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:30;display:none;align-items:flex-end;justify-content:center}
+  .sheet.open{display:flex}
+  .sheet .box{background:var(--bg);border:1px solid var(--line);border-bottom:0;border-radius:20px 20px 0 0;width:100%;max-width:560px;
+    max-height:92dvh;overflow-y:auto;padding:16px 16px calc(18px + env(safe-area-inset-bottom))}
+  .sheet .title{font-family:var(--num);font-weight:700;font-size:16px}
+  label{display:block;font-size:12.5px;color:var(--mut);margin:12px 0 6px}
+  .inp{width:100%;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;outline:none;font-size:15px}
+  .inp:focus{border-color:var(--go)}
+  textarea.inp{min-height:70px;resize:vertical}
+  .fields{display:flex;gap:10px}.fields>div{flex:1}
+  .switch{display:flex;align-items:center;gap:10px;margin-top:14px;font-size:14px}
+  .switch input{width:20px;height:20px;accent-color:var(--go)}
+
+  .toast{position:fixed;left:50%;bottom:calc(80px + env(safe-area-inset-bottom));transform:translateX(-50%) translateY(20px);
+    background:var(--panel2);border:1px solid var(--line);padding:9px 14px;border-radius:12px;font-size:13.5px;opacity:0;
+    transition:all .25s;pointer-events:none;z-index:40;width:max-content;max-width:90vw;text-align:center}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+  .note{font-size:12.5px;color:var(--mut);line-height:1.55}.note b{color:var(--ink)}
   @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
 <body>
-<!-- =========================== ÉCRAN PRINCIPAL =========================== -->
 <div class="app">
-  <!-- EN-TÊTE : titre + bouton engrenage qui ouvre les Paramètres -->
-  <header>
-    <div class="brand">Niveleur <span>van</span> <span id="ver" class="ver"></span></div>
-    <div style="display:flex;gap:8px">
-      <!-- Bouton MONTAGE : ouvre le schéma d'assemblage des plaques -->
-      <button id="openMontage" class="iconbtn" aria-label="Schéma de montage">
-        <svg viewBox="0 0 24 24"><path d="M3 20h5v-4h4v-4h4v-4h5"/></svg>
-      </button>
-      <button id="openSettings" class="iconbtn" aria-label="Paramètres">
-        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg>
-      </button>
-    </div>
+  <header class="top">
+    <div class="brand">Hoshi<span>Van</span> <span id="ver" style="font-size:11px"></span></div>
+    <div class="row" id="headActions"></div>
   </header>
-
-  <!-- SCÈNE : le van (niveau à bulle) + 2 lignes de texte dessous -->
-  <div class="stage">
-    <div class="vanwrap">
-    <!-- Le dessin du van. viewBox 0..320 (largeur) x 0..500 (hauteur) : c'est un
-         repère interne indépendant des pixels réels. L'AVANT du van est en HAUT.
-         Repères de position :
-           x ≈ 57  = colonne des roues GAUCHE   |  x ≈ 263 = colonne des roues DROITE
-           y ≈ 124 = rangée AVANT               |  y ≈ 368 = rangée ARRIÈRE
-         Roues : w-fl (avant-gauche), w-fr (avant-droite), w-rl (arrière-gauche), w-rr (arrière-droite). -->
-    <svg id="van" viewBox="0 0 320 500" role="img" aria-label="Vue de dessus du van avec niveau à bulle">
-      <defs>
-        <!-- Dégradés de la bille : ambre (à caler) et vert (de niveau) -->
-        <radialGradient id="gAmber" cx="35%" cy="30%"><stop offset="0" stop-color="#ffd79a"/><stop offset="1" stop-color="#F0A64B"/></radialGradient>
-        <radialGradient id="gGreen" cx="35%" cy="30%"><stop offset="0" stop-color="#c7f6da"/><stop offset="1" stop-color="#5FD08A"/></radialGradient>
-      </defs>
-      <polygon class="nose" points="146,52 174,52 160,38"/>                 <!-- pointe = avant -->
-      <rect id="body" class="body" x="64" y="52" width="192" height="394" rx="30"/>  <!-- carrosserie -->
-      <line class="grid" x1="160" y1="92" x2="160" y2="406"/>               <!-- croix de repère (verticale) -->
-      <line class="grid" x1="92" y1="250" x2="228" y2="250"/>               <!-- croix de repère (horizontale) -->
-      <circle class="tol" cx="160" cy="250" r="30"/>                        <!-- zone de tolérance (de niveau) -->
-      <!-- Les 4 pneus (rectangles arrondis) -->
-      <rect id="w-fl" class="wheel" x="40"  y="92"  width="34" height="64" rx="9"/>
-      <rect id="w-fr" class="wheel" x="246" y="92"  width="34" height="64" rx="9"/>
-      <rect id="w-rl" class="wheel" x="40"  y="336" width="34" height="64" rx="9"/>
-      <rect id="w-rr" class="wheel" x="246" y="336" width="34" height="64" rx="9"/>
-      <!-- Étiquettes de hauteur écrites SUR chaque pneu (b-xx = badge de la roue xx).
-           Cachées par défaut ; le JS les affiche et écrit le nombre (hauteur) ou "fixe"/"réf". -->
-      <g id="b-fl" style="display:none"><text class="bnum" x="57" y="122">0</text><text class="bunit" x="57" y="138">cm</text></g>
-      <g id="b-fr" style="display:none"><text class="bnum" x="263" y="122">0</text><text class="bunit" x="263" y="138">cm</text></g>
-      <g id="b-rl" style="display:none"><text class="bnum" x="57" y="366">0</text><text class="bunit" x="57" y="382">cm</text></g>
-      <g id="b-rr" style="display:none"><text class="bnum" x="263" y="366">0</text><text class="bunit" x="263" y="382">cm</text></g>
-      <!-- Décalage à appliquer à la cale la moins haute (mode 3 points), écrit sous le pneu concerné -->
-      <text id="o-fl" class="boff" x="57"  y="176" style="display:none">0 cm</text>
-      <text id="o-fr" class="boff" x="263" y="176" style="display:none">0 cm</text>
-      <text id="o-rl" class="boff" x="57"  y="424" style="display:none">0 cm</text>
-      <text id="o-rr" class="boff" x="263" y="424" style="display:none">0 cm</text>
-      <text id="centerTxt" class="center-txt" x="160" y="255" style="display:none">de niveau</text>
-      <!-- Croix "X" (roue ignorée) : une par roue, cachée par défaut -->
-      <g id="x-fl" class="xcross" style="display:none"><line x1="46" y1="98" x2="68" y2="150"/><line x1="68" y1="98" x2="46" y2="150"/></g>
-      <g id="x-fr" class="xcross" style="display:none"><line x1="252" y1="98" x2="274" y2="150"/><line x1="274" y1="98" x2="252" y2="150"/></g>
-      <g id="x-rl" class="xcross" style="display:none"><line x1="46" y1="342" x2="68" y2="394"/><line x1="68" y1="342" x2="46" y2="394"/></g>
-      <g id="x-rr" class="xcross" style="display:none"><line x1="252" y1="342" x2="274" y2="394"/><line x1="274" y1="342" x2="252" y2="394"/></g>
-      <text class="grid" x="160" y="74" text-anchor="middle" style="font-size:11px;fill:#3a4650;font-family:var(--num)">AV</text>
-      <!-- LA BILLE : elle roule vers le point bas. Sa position est mise à jour en JS (moveBall). -->
-      <circle id="ball" cx="160" cy="250" r="22" fill="url(#gAmber)"/>
-    </svg>
-    </div>
-    <!-- Ligne d'état principale, et ligne du "décalage des cales à rampe" (mode 3 points) -->
-    <p id="status" class="status-line">Active les capteurs pour mesurer.</p>
-    <p id="stagger" class="status-line" style="min-height:0;font-size:12px;color:var(--faint);margin-top:2px"></p>
-  </div>
-
-  <!-- PIED : bouton d'action (son libellé change selon l'état, géré par updateBtn()) -->
-  <div class="dock">
-    <button id="primaryBtn" class="act go">Activer les capteurs</button>
-  </div>
+  <main><div class="wrap" id="view"></div></main>
+  <nav class="tabs">
+    <a href="#accueil" data-tab="accueil"><svg viewBox="0 0 24 24"><path d="M3 11l9-7 9 7M5 10v10h14V10"/></svg>Accueil</a>
+    <a href="#checklists" data-tab="checklists"><svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 9l2 2 4-4M8 16h8"/></svg>Checklists</a>
+    <a href="#alertes" data-tab="alertes"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0112 0v5l2 2H4zM10 21h4"/></svg>Alertes<b class="dot" id="alertDot"></b></a>
+    <a href="niveleur.html"><svg viewBox="0 0 24 24"><rect x="2" y="9" width="20" height="6" rx="3"/><circle cx="12" cy="12" r="1.6"/></svg>Niveleur</a>
+  </nav>
 </div>
 
-<!-- =========================== FEUILLE PARAMÈTRES =========================== -->
-<div id="settings" class="sheet" aria-hidden="true">
-  <header>
-    <div style="display:flex;align-items:center;justify-content:space-between">
-      <div class="title">Paramètres</div>
-      <button id="closeSettings" class="iconbtn" aria-label="Fermer">
-        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
-      </button>
-    </div>
-  </header>
-  <div class="scroll">
-    <!-- BLOC 1 : dimensions du van + réglages de cale (tout est mémorisé) -->
-    <section>
-      <p class="sec-title">Dimensions du van</p>
-      <div class="fields">
-        <!-- Empattement = distance avant/arrière entre essieux ; Voie = largeur entre roues -->
-        <div class="field"><label for="wb">Empattement</label><div class="inp"><input id="wb" type="number" inputmode="decimal" value="309"><span class="u">cm</span></div></div>
-        <div class="field"><label for="tr">Voie (largeur)</label><div class="inp"><input id="tr" type="number" inputmode="decimal" value="168"><span class="u">cm</span></div></div>
-      </div>
-      <div class="fields">
-        <!-- 1ʳᵉ plaque : hauteur de la plaque du bas (3,8). Plaque suppl. : hauteur AJOUTÉE par plaque emboîtée (2,5). -->
-        <div class="field half"><label for="kh0">1ʳᵉ plaque</label><div class="inp"><input id="kh0" type="number" inputmode="decimal" value="3.8" step="0.1"><span class="u">cm</span></div></div>
-        <div class="field half"><label for="khadd">+ plaque suppl.</label><div class="inp"><input id="khadd" type="number" inputmode="decimal" value="2.5" step="0.1"><span class="u">cm</span></div></div>
-      </div>
-      <div class="fields">
-        <!-- Hauteur max : plafond de hauteur (14 par défaut = niveau 5). Plaques dispo : total en ta possession. -->
-        <div class="field half"><label for="mh">Hauteur de cale max</label><div class="inp"><input id="mh" type="number" inputmode="decimal" value="14" step="0.5"><span class="u">cm</span></div></div>
-        <div class="field half"><label for="np">Plaques dispo</label><div class="inp"><input id="np" type="number" inputmode="numeric" value="20" step="1"><span class="u">pl.</span></div></div>
-      </div>
-      <p id="saved" class="saved">Enregistré.</p>   <!-- petit "Enregistré." clignotant à la modif -->
-    </section>
-
-    <!-- BLOC 2 : source de la mesure (capteur ou saisie manuelle) + inversions -->
-    <section>
-      <p class="sec-title">Mesure</p>
-      <div class="seg">
-        <button id="modeSensor" class="sel">Capteur</button>
-        <button id="modeManual">Manuel</button>
-      </div>
-      <!-- Champs visibles seulement en mode Manuel (saisie des angles à la main) -->
-      <div id="manualFields" style="display:none">
-        <div class="fields">
-          <div class="field"><label for="mRoll">Roulis (+ = droite basse)</label><div class="inp"><input id="mRoll" type="number" inputmode="decimal" value="0" step="0.1"><span class="u">°</span></div></div>
-          <div class="field"><label for="mPitch">Tangage (+ = avant bas)</label><div class="inp"><input id="mPitch" type="number" inputmode="decimal" value="0" step="0.1"><span class="u">°</span></div></div>
-        </div>
-      </div>
-      <!-- Inversions : si la bille part du mauvais côté selon le téléphone -->
-      <div class="toggles">
-        <button id="flipLR">Inverser G / D</button>
-        <button id="flipFB">Inverser AV / AR</button>
-      </div>
-      <!-- Lecture en direct des angles (utile pour vérifier/calibrer) -->
-      <p class="live">Lecture : <b>roulis</b> <span id="liveRoll">0,0</span>° · <b>tangage</b> <span id="livePitch">0,0</span>°</p>
-    </section>
-
-    <!-- BLOC 3 : aide (texte explicatif, replié par défaut) -->
-    <section>
-      <details>
-        <summary>Comment ça marche et limites</summary>
-        <div class="note">
-          <p><b>Le van est le niveau.</b> La bille roule vers le point bas. Cale les 2 pneus <b>orange</b> à la hauteur affichée sur chacun (elles peuvent différer). Pneu <b>vert</b> (« réf »/« fixe ») : référence, on n'y touche pas. Pneu <b>gris barré</b> : ignoré — il reste au sol via la suspension (léger délestage).</p>
-          <p><b>Calcul.</b> Hauteur = distance entre roues × tan(angle). Roulis → voie × tan. Tangage → empattement × tan.</p>
-          <p><b>Sol incliné 2 sens : calage sur 3 points.</b> On prend appui sur 3 roues : la plus haute sert de référence (rien), deux roues d'une même paire réelle (un côté ou un essieu) sont calées — à deux hauteurs — pour rejoindre son niveau, et la 4ᵉ roue est ignorée (grise barrée), au sol via la suspension. Les deux axes passent à plat. La roue la plus basse peut demander une cale élevée (jusqu'à voie×tan + empattement×tan) ; au-delà du maximum réglé elle est plafonnée et la pente restante est affichée. Si un seul axe est incliné, l'app pose 2 cales égales et garde les 4 roues au sol.</p>
-          <p><b>Limite de hauteur.</b> Si la cale dépasse le maximum réglé, l'app le plafonne, réduit au mieux et affiche l'inclinaison restante.</p>
-          <p><b>Précision.</b> Capteurs ≈ ±1°. Pose le téléphone bien à plat, haut vers l'avant. Le signe varie selon les modèles : fie-toi à la bille, corrige avec les inversions.</p>
-          <p><b>Cales à paliers (plaques 21,7 × 21,7 cm).</b> Les plaques s'emboîtent comme des Lego : épaisseur 3,7 cm, chaque plaque empilée ajoute <b>2,5 cm</b> ; la 1ʳᵉ donne <b>3,8 cm</b>. Pour qu'une roue monte sur un plateau, on construit un <b>escalier soutenu jusqu'au sol</b> — d'où plus de plaques que la hauteur seule : <b>3,8 cm = 1 plaque · 6,3 = 3 · 8,8 = 6 · 11,3 = 10</b> (chiffres du fabricant : 63 / 88 / 113 mm). Sous chaque pneu orange, l'app indique le total à prévoir pour cette roue ; la ligne sous le van donne le total des deux. Quand les deux roues d'une paire doivent monter de hauteurs différentes, l'app donne aussi le <b>décalage entre les 2 piles</b> = différence de plaques × 21,7 cm (sens de la marche). <b>Appuie sur le bouton escalier (en haut) pour voir le schéma de montage</b>, avec la config à monter mise en évidence.</p>
-          <p><b>Sécurité.</b> Frein à main, cales centrées, montée lente, re-vérifie avant de te garer.</p>
-        </div>
-      </details>
-    </section>
-  </div>
-</div>
-
-<!-- =========================== FEUILLE MONTAGE =========================== -->
-<div id="montage" class="sheet" aria-hidden="true">
-  <header>
-    <div style="display:flex;align-items:center;justify-content:space-between">
-      <div class="title">Schéma de montage</div>
-      <button id="closeMontage" class="iconbtn" aria-label="Fermer">
-        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
-      </button>
-    </div>
-  </header>
-  <div class="scroll">
-    <section>
-      <!-- Recommandation du moment : quelle config monter sous chaque roue -->
-      <p class="sec-title">À monter maintenant</p>
-      <div id="montageReco" class="note"><p>Active les capteurs et mesure pour voir la config à monter.</p></div>
-    </section>
-    <section>
-      <p class="sec-title">Les 5 configurations (par roue)</p>
-      <svg viewBox="0 0 360 140" width="100%" style="max-width:380px;display:block;margin:2px auto 6px" role="img" aria-label="Schémas de montage des plaques : 5 configurations en escalier">
-        <!-- surlignage de la (des) config(s) à monter, affiché par le JS -->
-        <g>
-          <rect id="hl1" x="9" y="72" width="20" height="63" rx="6" fill="rgba(240,166,75,.16)" stroke="var(--warn)" stroke-width="1.3" stroke-dasharray="4 3" style="display:none"/>
-          <rect id="hl2" x="61" y="72" width="30" height="63" rx="6" fill="rgba(240,166,75,.16)" stroke="var(--warn)" stroke-width="1.3" stroke-dasharray="4 3" style="display:none"/>
-          <rect id="hl3" x="119" y="72" width="40" height="63" rx="6" fill="rgba(240,166,75,.16)" stroke="var(--warn)" stroke-width="1.3" stroke-dasharray="4 3" style="display:none"/>
-          <rect id="hl4" x="187" y="72" width="50" height="63" rx="6" fill="rgba(240,166,75,.16)" stroke="var(--warn)" stroke-width="1.3" stroke-dasharray="4 3" style="display:none"/>
-          <rect id="hl5" x="267" y="72" width="60" height="63" rx="6" fill="rgba(240,166,75,.16)" stroke="var(--warn)" stroke-width="1.3" stroke-dasharray="4 3" style="display:none"/>
-        </g>
-        <line x1="8" y1="108" x2="340" y2="108" stroke="var(--line)" stroke-width="1.3"/>
-        <!-- escaliers (une pile par marche, soutenue jusqu'au sol) -->
-        <path d="M14,108 L14,99 L24,99 L24,108 Z" fill="var(--panel2)" stroke="var(--ink)" stroke-width="1.3" stroke-linejoin="round"/>
-        <path d="M66,108 L66,99 L76,99 L76,93 L86,93 L86,108 Z" fill="var(--panel2)" stroke="var(--ink)" stroke-width="1.3" stroke-linejoin="round"/>
-        <path d="M124,108 L124,99 L134,99 L134,93 L144,93 L144,87 L154,87 L154,108 Z" fill="var(--panel2)" stroke="var(--ink)" stroke-width="1.3" stroke-linejoin="round"/>
-        <path d="M192,108 L192,99 L202,99 L202,93 L212,93 L212,87 L222,87 L222,81 L232,81 L232,108 Z" fill="var(--panel2)" stroke="var(--ink)" stroke-width="1.3" stroke-linejoin="round"/>
-        <path d="M272,108 L272,99 L282,99 L282,93 L292,93 L292,87 L302,87 L302,81 L312,81 L312,75 L322,75 L322,108 Z" fill="var(--panel2)" stroke="var(--ink)" stroke-width="1.3" stroke-linejoin="round"/>
-        <!-- × = plaques carrées sur chaque marche -->
-        <g fill="var(--mut)" font-family="var(--num)" font-size="6.5" text-anchor="middle"><text x="19" y="105">×</text><text x="71" y="105">×</text><text x="81" y="99">×</text><text x="129" y="105">×</text><text x="139" y="99">×</text><text x="149" y="93">×</text><text x="197" y="105">×</text><text x="207" y="99">×</text><text x="217" y="93">×</text><text x="227" y="87">×</text><text x="277" y="105">×</text><text x="287" y="99">×</text><text x="297" y="93">×</text><text x="307" y="87">×</text><text x="317" y="81">×</text></g>
-        <!-- libellés : hauteur du plateau + total plaques par roue -->
-        <g font-family="var(--num)" text-anchor="middle"><text x="19" y="122" fill="var(--mut)" font-size="7">3,8 cm</text><text x="19" y="131" fill="var(--go)" font-size="7.5" font-weight="700">1 pl.</text><text x="76" y="122" fill="var(--mut)" font-size="7">6,3 cm</text><text x="76" y="131" fill="var(--go)" font-size="7.5" font-weight="700">3 pl.</text><text x="139" y="122" fill="var(--mut)" font-size="7">8,8 cm</text><text x="139" y="131" fill="var(--go)" font-size="7.5" font-weight="700">6 pl.</text><text x="212" y="122" fill="var(--mut)" font-size="7">11,3 cm</text><text x="212" y="131" fill="var(--go)" font-size="7.5" font-weight="700">10 pl.</text><text x="297" y="122" fill="var(--mut)" font-size="7">13,8 cm</text><text x="297" y="131" fill="var(--go)" font-size="7.5" font-weight="700">15 pl.</text></g>
-      </svg>
-      <div class="note">
-        <p>Construis l'escalier de la config indiquée <b>sous chaque roue à caler</b> : chaque marche est une pile de plaques carrées (×) emboîtées. Avance doucement jusqu'à ce que le pneu repose sur le <b>plateau du haut</b>, puis arrête-toi. La <b>somme des deux escaliers ≤ 20 plaques</b> : le niveau 5 (15 pl.) n'est possible qu'avec l'autre pile à ≤ 5 pl. (p. ex. 15 + 3).</p>
-      </div>
-    </section>
-  </div>
-</div>
+<!-- Feuille modale réutilisée pour tous les formulaires -->
+<div id="sheet" class="sheet"><div class="box" id="sheetBox"></div></div>
+<div id="toast" class="toast"></div>
 
 <script>
-/* ================================ LOGIQUE ================================
-   Tout est enfermé dans une fonction (function(){ ... })() pour ne pas polluer
-   l'espace global. On y trouve, dans l'ordre :
-     A. Constantes et petits outils        E. Lecture des angles actifs
-     B. Mémorisation (localStorage)         F. Géométrie / PHYSIQUE (le cœur)
-     C. Variables d'état                    G. Affichage (rendu du dessin)
-     D. Capteurs et bouton                  H. Réglages + écouteurs + démarrage
-   ======================================================================== */
 (function(){
-  /* ---- A. Constantes et petits outils ---- */
-  const $=id=>document.getElementById(id);   // raccourci : $('x') = l'élément d'id "x"
-  const TOL=0.4;     // seuil (en °) sous lequel on considère un axe "de niveau"
-  const MAXA=6;      // angle (en °) correspondant au bord du niveau à bulle (pour placer la bille)
-  const D2R=Math.PI/180;   // conversion degrés -> radians (Math.tan attend des radians)
-  // Repère de la bille dans le dessin : centre (x,y) et demi-amplitudes de déplacement (hx,hy)
-  const C={x:160,y:250,hx:70,hy:150};
-  // Numéro de version : à incrémenter à chaque évolution. Affiché dans l'en-tête et l'onglet.
-  const VERSION='1.9';
-  { const v=$('ver'); if(v)v.textContent='v'+VERSION; document.title='Niveleur van v'+VERSION; }
+  'use strict';
+  const VERSION='1.0';
+  const KEY='hoshivan-data';
+  const $=id=>document.getElementById(id);
+  const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const uid=()=>Math.random().toString(36).slice(2,10);
+  $('ver').textContent='v'+VERSION;
 
-  /* ---- B. Mémorisation : on sauvegarde les réglages dans le navigateur ---- */
-  const KEY='niveleur-van';   // clé de stockage
-  function load(){try{return JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){return{}}}
-  // persist() : écrit tous les réglages actuels dans localStorage
-  function persist(){try{localStorage.setItem(KEY,JSON.stringify({
-    wb:$('wb').value,tr:$('tr').value,mh:$('mh').value,kh0:$('kh0').value,khadd:$('khadd').value,np:$('np').value,
-    mode,flipLR,flipFB,mRoll:$('mRoll').value,mPitch:$('mPitch').value
-  }))}catch(e){}}
-
-  /* ---- C. Variables d'état (elles changent pendant l'utilisation) ---- */
-  let mode='sensor',listening=false,held=false;   // mode capteur/manuel ; capteurs actifs ? ; affichage figé ?
-  let liveRoll=0,livePitch=0,emaR=0,emaP=0,seeded=false;  // angles courants + moyenne lissée (EMA)
-  let flipLR=false,flipFB=false,measuring=false,samples=[]; // inversions ; mesure en cours ; échantillons
-
-  // restore() : au démarrage, relit les réglages mémorisés et remplit les champs
-  (function restore(){
-    const s=load();
-    if(s.wb!=null)$('wb').value=s.wb; if(s.tr!=null)$('tr').value=s.tr; if(s.mh!=null)$('mh').value=s.mh;
-    if(s.kh0!=null)$('kh0').value=s.kh0; if(s.khadd!=null)$('khadd').value=s.khadd; if(s.np!=null)$('np').value=s.np;
-    if(s.mRoll!=null)$('mRoll').value=s.mRoll; if(s.mPitch!=null)$('mPitch').value=s.mPitch;
-    flipLR=!!s.flipLR; flipFB=!!s.flipFB;
-    $('flipLR').classList.toggle('on',flipLR); $('flipFB').classList.toggle('on',flipFB);
-    if(s.mode==='manual') mode='manual';
-    applyMode();
-  })();
-
-  let savedTimer=null;
-  // flashSaved() : fait apparaître brièvement le message "Enregistré."
-  function flashSaved(){const el=$('saved');el.classList.add('show');clearTimeout(savedTimer);savedTimer=setTimeout(()=>el.classList.remove('show'),1200);}
-
-  /* ---- D. Capteurs et bouton ---- */
-  // onOrient() : appelée en continu par le téléphone. e.gamma = roulis, e.beta = tangage.
-  // On lisse la valeur (moyenne mobile EMA à 18 %) pour que la bille ne tremble pas.
-  function onOrient(e){
-    if(e.beta==null||e.gamma==null)return;
-    if(!seeded){emaR=e.gamma;emaP=e.beta;seeded=true;}   // 1re valeur : on initialise la moyenne
-    emaR=emaR*0.82+e.gamma*0.18; emaP=emaP*0.82+e.beta*0.18;
-    if(measuring)samples.push([emaR,emaP]);              // pendant "Mesurer", on collecte
-    if(!held){liveRoll=emaR;livePitch=emaP;requestRender();} // si non figé, on met à jour l'affichage
+  /* =================== DATES (toujours en date locale AAAA-MM-JJ) =================== */
+  const pad=n=>String(n).padStart(2,'0');
+  const toStr=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+  const parse=s=>{const [y,m,d]=s.split('-').map(Number);return new Date(y,m-1,d,12);};
+  const today=()=>toStr(new Date());
+  const addDays=(s,n)=>{const d=parse(s);d.setDate(d.getDate()+n);return toStr(d);};
+  function addPeriod(s,n,unit){
+    if(unit==='d')return addDays(s,n);
+    const d=parse(s),day=d.getDate();
+    d.setDate(1); d.setMonth(d.getMonth()+(unit==='y'?12*n:n));
+    const last=new Date(d.getFullYear(),d.getMonth()+1,0).getDate();
+    d.setDate(Math.min(day,last)); return toStr(d);
   }
-  // enableSensors() : demande l'autorisation (obligatoire sur iPhone) puis écoute les capteurs.
-  async function enableSensors(){
-    try{
-      if(typeof DeviceOrientationEvent!=='undefined'&&typeof DeviceOrientationEvent.requestPermission==='function'){
-        const p=await DeviceOrientationEvent.requestPermission();
-        if(p!=='granted'){setStatus('Autorisation des capteurs refusée.','bad');return false;}
-      }
-    }catch(err){setStatus('Capteurs indisponibles — passe en mode Manuel.','bad');return false;}
-    if('DeviceOrientationEvent' in window){
-      window.addEventListener('deviceorientation',onOrient);
-      listening=true;held=false;updateBtn();requestRender();return true;
-    }
-    setStatus('Pas de capteur — mode Manuel.','bad');return false;
+  const diffDays=(a,b)=>Math.round((parse(b)-parse(a))/864e5);   // b - a en jours
+  const fmt=s=>parse(s).toLocaleDateString('fr-FR',{day:'numeric',month:'short',year:'numeric'});
+  const UNIT={d:['jour','jours'],m:['mois','mois'],y:['an','ans']};
+  const everyTxt=e=>!e?'':e.n>1?'tous les '+e.n+' '+UNIT[e.unit][1]:{d:'tous les jours',m:'tous les mois',y:'tous les ans'}[e.unit];
+
+  /* =================== DONNÉES PAR DÉFAUT ===================
+     Issues des notices du dossier véhicule (Bavaria Mini-Camp 2025, Renault Trafic,
+     Porta Potti Qube) et du contrat d'extension de garantie. Tout est modifiable. */
+  function L(title,groups){
+    const items=[];
+    groups.forEach(([g,list])=>{ if(g)items.push({id:uid(),group:g}); list.forEach(x=>{
+      const [text,note]=Array.isArray(x)?x:[x,''];
+      items.push({id:uid(),text,note,done:false});
+    });});
+    return {id:uid(),title,items,completedAt:null};
   }
-  // startMeasure() : mesure = 2 s de moyenne, PUIS affichage figé 2 s, PUIS retour au direct.
-  function startMeasure(){
-    samples=[];measuring=true;held=false;$('primaryBtn').textContent='Mesure…';
-    setTimeout(()=>{                              // après 2 s de collecte...
-      measuring=false;
-      if(samples.length){let sr=0,sp=0;samples.forEach(s=>{sr+=s[0];sp+=s[1]});liveRoll=sr/samples.length;livePitch=sp/samples.length;held=true;} // moyenne -> figé
-      requestRender();
-      if(held){
-        $('primaryBtn').textContent='Figé 2 s…';
-        setTimeout(()=>{ held=false; updateBtn(); requestRender(); },2000);   // 2 s plus tard : dégèle et revient au direct
-      }else{ updateBtn(); }
-    },2000);
+  function defaults(){
+    const t=today();
+    return {
+      v:1,
+      lists:[
+        L('Hivernage',[
+          ['Eau (notice Bavaria § 8.1 – 8.2)',[
+            'Couper la pompe à eau propre',
+            ['Chauffe-eau : levier sous le frigo en position vidange (B), mitigeur évier sur eau chaude','Quand c\'est vide, remettre le levier en position fermée (A)'],
+            ['Vidanger le réservoir d\'eau propre','Robinet sous le tiroir de cuisine, sens antihoraire pour ouvrir'],
+            ['Vidanger les eaux usées en aire de service','Robinet sous le véhicule, côté gauche — jamais au caniveau'],
+            ['Laisser robinet d\'évier et robinets de vidange en position médiane','Circulation d\'air : limite gel et stagnation'],
+            'Dépressuriser la douchette (appui sur son levier)'
+          ]],
+          ['Toilettes Porta Potti',[
+            'Vider le réservoir de chasse d\'eau, pomper jusqu\'à ce que plus rien ne sorte',
+            'Vider et rincer le réservoir à matières'
+          ]],
+          ['Frigo, gaz, batteries (§ 8.3 – 8.5)',[
+            'Frigo : thermostat sur 0, dégivrer, nettoyer et sécher',
+            ['Porte du frigo bloquée en position aération (B)','Évite les moisissures'],
+            'Démonter la bouteille de gaz',
+            'Charger complètement la batterie cellule',
+            ['Brancher le van en 230 V pour l\'hiver si possible','Sinon : démarrer le moteur tous les 15 jours (voir Alertes)']
+          ]],
+          ['Porteur et cellule',[
+            ['Faire le plein de gazole','Évite la condensation d\'eau dans le réservoir (notice Trafic)'],
+            'Contrôler liquide de refroidissement et lave-glace antigel',
+            ['Toit relevable fermé sec, toile non humide','Conseil général, hors notice'],
+            ['Absorbeur d\'humidité, placards entrouverts, pas de textile humide','Conseil général, hors notice']
+          ]]
+        ]),
+        L('Remise en route (printemps)',[
+          ['',[
+            'Fermer les robinets de vidange (eau propre et eaux usées)',
+            'Levier du chauffe-eau en position fermée (A)',
+            ['Remplir et désinfecter le circuit d\'eau propre','Produit du commerce prévu à cet effet, puis vidanger et remplir à nouveau'],
+            'Remonter la bouteille de gaz, tester le réchaud',
+            ['Recharger la batterie cellule au moins 12 h avant départ','Notice Bavaria § 3.13.2'],
+            'Frigo : porte en position normale (A), allumer 6 h avant d\'y mettre des aliments',
+            'Contrôler pression des pneus, niveaux, essuie-glaces',
+            'Tester le chauffage Webasto',
+            'Ouvrir le toit relevable, vérifier la toile (imperméabiliser si besoin)'
+          ]]
+        ]),
+        L('Avant le départ',[
+          ['Cellule',[
+            'Réservoir d\'eaux usées vide',
+            ['Robinet de vidange des eaux usées bien fermé','Notice : vérifier avant de reprendre la route'],
+            'Réservoir d\'eau propre rempli selon besoin',
+            ['Porta Potti : réservoir à matières ≤ 3/4, chasse vide ou ≤ 1/2','Recommandation Thetford pour rouler'],
+            'Porte du frigo verrouillée (position A)',
+            'Batterie cellule chargée',
+            'Câble 230 V débranché et rangé'
+          ]],
+          ['Rangement et sécurité',[
+            'Toit relevable fermé et verrouillé',
+            'Store rentré, manivelle rangée',
+            'Lanterneaux, fenêtres et placards fermés',
+            'Objets lourds calés, rien de libre dans l\'habitacle',
+            'Banquette verrouillée, sièges enfants fixés',
+            'Cales de niveau retirées et rangées'
+          ]]
+        ]),
+        L('Arrivée / installation',[
+          ['',[
+            ['Mise à niveau avec le niveleur','Onglet Niveleur en bas'],
+            'Frein à main serré, vitesse engagée',
+            'Brancher le 230 V si borne disponible',
+            'Ouvrir le gaz',
+            'Mettre en route la pompe à eau',
+            'Ouvrir le toit relevable si besoin'
+          ]]
+        ]),
+        L('Retour à la maison',[
+          ['',[
+            ['Vidanger réservoir d\'eau propre et conduites','La notice le demande après chaque utilisation'],
+            'Vider les eaux usées en aire de service',
+            'Vider et rincer les toilettes',
+            'Vider et nettoyer le frigo, porte en position aération (B)',
+            'Sécher la toile du toit relevable (le rouvrir si rentré mouillé)',
+            'Aérer, sortir le linge et les textiles humides',
+            'Brancher le van en 230 V',
+            ['En hiver : faire le plein de gazole','Évite la condensation']
+          ]]
+        ])
+      ],
+      alerts:[
+        {id:uid(),title:'Démarrer le moteur',note:'Si le van n\'est pas branché en 230 V : la notice Bavaria demande de démarrer tous les 15 jours pour recharger la batterie cellule.',
+          due:addDays(t,15),every:{n:15,unit:'d'},lead:2,active:true,lastDone:null},
+        {id:uid(),title:'Visite hivernale',note:'Aérer, contrôler l\'humidité, faire tourner le Webasto 15–20 min (recommandation générale des fabricants, pas dans la notice).',
+          due:addDays(t,30),every:{n:1,unit:'m'},lead:3,active:true,lastDone:null},
+        {id:uid(),title:'Contrôle annuel d\'étanchéité (garantie)',note:'Obligatoire pour garder la garantie étanchéité de la cellule : professionnel agréé avec humidimètre, entre 2 mois avant et 2 mois après l\'anniversaire de la 1ʳᵉ immatriculation (15/09). Garder le justificatif.',
+          due:'2027-09-15',every:{n:1,unit:'y'},lead:60,active:true,lastDone:null},
+        {id:uid(),title:'Contrôle technique',note:'Carte grise : visite avant le 15/09/2030.',
+          due:'2030-09-15',every:{n:2,unit:'y'},lead:60,active:true,lastDone:null},
+        {id:uid(),title:'Préparer l\'hivernage',note:'Checklist « Hivernage » avant les premières gelées.',
+          due:nextOn(10,15),every:{n:1,unit:'y'},lead:15,active:true,lastDone:null,link:'Hivernage'}
+      ],
+      settings:{notify:false,lastNotified:null}
+    };
   }
-  // primaryAction() : ce que fait le bouton principal selon l'état
-  function primaryAction(){
-    if(mode==='manual')return;                                   // en manuel, pas de bouton
-    if(!listening){enableSensors().then(ok=>{if(ok)startMeasure();});return;} // 1er clic : activer puis mesurer
-    if(held){held=false;updateBtn();requestRender();return;}     // si figé : reprendre le direct
-    startMeasure();                                              // sinon : lancer une mesure
+  // Prochaine occurrence d'un jour/mois donné (ex. 15 octobre)
+  function nextOn(month,day){const d=new Date();let y=d.getFullYear();let s=y+'-'+pad(month)+'-'+pad(day);if(s<today())s=(y+1)+'-'+pad(month)+'-'+pad(day);return s;}
+
+  /* =================== STOCKAGE =================== */
+  let data;
+  try{data=JSON.parse(localStorage.getItem(KEY)||'null');}catch(e){data=null;}
+  if(!data||!Array.isArray(data.lists)){data=defaults();save();}
+  function save(){try{localStorage.setItem(KEY,JSON.stringify(data));}catch(e){toast('Impossible d\'enregistrer (stockage plein ?)');}}
+  // Demande au navigateur de ne pas effacer les données en cas de manque de place
+  if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
+
+  /* =================== ALERTES : calcul d'état =================== */
+  function status(a){
+    if(!a.active)return {k:'off',txt:'désactivée'};
+    const d=diffDays(today(),a.due);
+    if(d<0)return {k:'late',txt:'en retard de '+(-d)+' j'};
+    if(d===0)return {k:'late',txt:'aujourd\'hui'};
+    if(d<=a.lead)return {k:'soon',txt:'dans '+d+' j'};
+    return {k:'ok',txt:d<=60?'dans '+d+' j':fmt(a.due)};
   }
-  // updateBtn() : met à jour le libellé et la couleur du bouton principal
-  function updateBtn(){
-    const b=$('primaryBtn');
-    if(mode==='manual'){b.style.display='none';return;}
-    b.style.display='';
-    b.textContent = !listening ? 'Activer les capteurs' : (held ? 'Reprendre le direct' : 'Mesurer 2 s');
-    b.classList.toggle('go', !listening || held);
-  }
-
-  /* ---- E. Lecture des angles actifs (capteur ou saisie manuelle) ---- */
-  function activeAngles(){
-    if(mode==='manual')return{roll:parseFloat($('mRoll').value)||0,pitch:parseFloat($('mPitch').value)||0};
-    return{roll:liveRoll,pitch:livePitch};
-  }
-
-  /* ==================== F. GÉOMÉTRIE / PHYSIQUE (le cœur) ====================
-     But : à partir du roulis et du tangage, décider QUELLES roues caler et de COMBIEN.
-
-     Idées clés :
-       - R = voie × tan(roulis)      = différence de hauteur gauche/droite à combler
-       - P = empattement × tan(tangage) = différence de hauteur avant/arrière à combler
-       - lowSide = côté bas (gauche/droite), lowEnd = extrémité basse (avant/arrière)
-       - On ne cale JAMAIS en diagonale (impossible à monter en roulant) : toujours une
-         PAIRE réelle (même côté, ou même essieu).
-
-     Trois cas :
-       1) roulis seul  -> 2 cales égales sur le côté bas (mode 'side')
-       2) tangage seul -> 2 cales égales sur l'essieu bas (mode 'end')
-       3) les deux     -> calage sur 3 POINTS (mode 'tripod') :
-            la roue la plus HAUTE sert de référence (aucune cale),
-            on cale 2 roues d'une paire réelle à 2 hauteurs différentes,
-            la 4ᵉ roue (la plus basse) est IGNORÉE : elle reste au sol sur la suspension.
-     ======================================================================== */
-
-  // wid(côté, extrémité) -> identifiant de la roue correspondante dans le SVG
-  function wid(side,end){return side==='gauche'?(end==='avant'?'w-fl':'w-rl'):(end==='avant'?'w-fr':'w-rr');}
-
-  // planeResid(p1,p2,p3) : à partir de 3 points d'appui (x,y,z = hauteur), calcule
-  // l'inclinaison restante du plan qui passe par ces 3 points (produit vectoriel -> normale).
-  // Sert à connaître la pente qui subsiste quand une cale a dû être plafonnée.
-  function planeResid(p1,p2,p3){
-    const ux=p2.x-p1.x,uy=p2.y-p1.y,uz=p2.z-p1.z, vx=p3.x-p1.x,vy=p3.y-p1.y,vz=p3.z-p1.z;
-    const nx=uy*vz-uz*vy, ny=uz*vx-ux*vz, nz=ux*vy-uy*vx;   // normale = u × v
-    if(Math.abs(nz)<1e-9) return{worst:0};
-    // pentes du plan selon x et y -> angles ; on renvoie le pire des deux
-    return{worst:Math.max(Math.atan(Math.abs(ny/nz))/D2R, Math.atan(Math.abs(nx/nz))/D2R)};
-  }
-
-  // compute() : renvoie tout ce qu'il faut afficher (roues à caler, hauteurs, mode, résiduel...)
-  function compute(){
-    // Dimensions et réglages (avec garde-fous pour éviter 0 ou vide)
-    const L=Math.max(1,parseFloat($('wb').value)||0);   // empattement (cm)
-    const W=Math.max(1,parseFloat($('tr').value)||0);   // voie (cm)
-    const maxH=Math.max(0.1,parseFloat($('mh').value)||0); // hauteur de cale max (cm)
-    const {roll,pitch}=activeAngles();
-    const rA=Math.abs(roll),pA=Math.abs(pitch);         // amplitudes (valeurs absolues)
-
-    // Côté bas / extrémité basse. Les "inversions" corrigent le signe selon le téléphone.
-    // NB : l'avant/arrière est INVERSÉ par défaut (choix retenu pour ce van).
-    let lowSide=(roll>=0)?'droite':'gauche'; if(flipLR)lowSide=(lowSide==='droite')?'gauche':'droite';
-    let lowEnd=(pitch>=0)?'arrière':'avant'; if(flipFB)lowEnd=(lowEnd==='avant')?'arrière':'avant';
-    const highSide=lowSide==='droite'?'gauche':'droite';  // côté haut = opposé
-    const highEnd =lowEnd==='avant'?'arrière':'avant';    // extrémité haute = opposée
-
-    const level=rA<TOL&&pA<TOL;                          // déjà de niveau ?
-    const R=W*Math.tan(rA*D2R), P=L*Math.tan(pA*D2R);     // hauteurs à combler (voir en-tête)
-
-    // --- CALES À PALIERS (plaques emboîtables, montage en escalier) ---
-    // Les plaques se chevauchent : 1 plaque = h0 (3,8) ; chaque plaque en plus n'ajoute que hAdd (2,5).
-    //   hauteur d'une pile de n plaques : heightOf(n) = h0 + (n-1)·hAdd   (0 si n=0)
-    //   -> paliers atteignables : 3,8 · 6,3 · 8,8 · 11,3 · 13,8 ...
-    const h0=Math.max(0.5,parseFloat($('kh0').value)||3.8);     // hauteur de la 1ʳᵉ plaque (cm)
-    const hAdd=Math.max(0.5,parseFloat($('khadd').value)||2.5); // hauteur ajoutée par plaque suppl. (cm)
-    const heightOf=n=>n<=0?0:(h0+(n-1)*hAdd);
-    let maxPlates=0; while(heightOf(maxPlates+1)<=maxH+1e-9)maxPlates++;  // nb max de plaques sous maxH
-    const maxReach=heightOf(maxPlates);                          // hauteur réelle la plus haute atteignable
-    // bld(n) : nb de plaques pour construire l'escalier menant au niveau n (soutenu jusqu'au sol).
-    const bld=n=>n*(n+1)/2;                                      // 1,3,6,10,15 pour n=1..5
-    // STOCK : nb total de plaques dispo. La SOMME des deux escaliers ne peut pas dépasser ce total
-    // (ex. 20 -> niveau 5 = 15 plaques possible seulement avec l'autre pile ≤ 5 plaques).
-    const STOCK=Math.max(1,Math.round(parseFloat($('np').value)||20));
-    // snap(besoin) : choisit le nb de plaques (≥1) dont la hauteur est la plus proche du besoin.
-    const snap=need=>{let best=1,bd=Infinity;for(let n=1;n<=Math.max(1,maxPlates);n++){const d=Math.abs(heightOf(n)-need);if(d<bd){bd=d;best=n;}}return{plates:best,applied:heightOf(best),capped:need>maxReach+1e-9};};
-    // cap(besoin,distance,maxN) : cale arrondie au palier (≤ maxN plaques) + pente restante.
-    //   heightLimited : besoin au-delà de la hauteur max ; plateLimited : bridé par le stock de plaques.
-    const cap=(need,dist,maxN)=>{let best=1,bd=Infinity;for(let n=1;n<=Math.min(maxN,Math.max(1,maxPlates));n++){const d=Math.abs(heightOf(n)-need);if(d<bd){bd=d;best=n;}}
-      const heightLimited=need>maxReach+1e-9, plateLimited=best<snap(need).plates;
-      return{applied:heightOf(best),plates:best,resid:Math.atan(Math.abs(need-heightOf(best))/dist)/D2R,capped:heightLimited||plateLimited,heightLimited,plateLimited};};
-    // nMaxPair : plus haut niveau tenable par 2 piles ÉGALES dans le stock (2·bld(n) ≤ STOCK).
-    let nMaxPair=1; while(nMaxPair<maxPlates && 2*bld(nMaxPair+1)<=STOCK) nMaxPair++;
-    // pos(côté,extrémité) : position (x,y) de la roue dans un repère centré sur le van (pour planeResid)
-    const pos=(s,e)=>({x:(e==='avant'?L/2:-L/2),y:(s==='droite'?W/2:-W/2)});
-    // znat(côté,extrémité) : hauteur "naturelle" du coin (avant calage), par rapport au centre
-    const znat=(s,e)=>((s===highSide?R/2:-R/2)+(e===highEnd?P/2:-P/2));
-
-    // Résultats à remplir
-    let chocks=[],refs=[],ignored=null,mode2='level',worst=0,anyCapped=false,heightLimited=false,plateLimited=false;
-    if(!level){
-      if(pA<TOL){                                 // --- CAS 1 : roulis seul ---
-        const c=cap(R,W,nMaxPair); mode2='side'; worst=c.resid; anyCapped=c.capped; heightLimited=c.heightLimited; plateLimited=c.plateLimited;  // 2 piles égales -> ≤ nMaxPair
-        chocks=[{wheel:wid(lowSide,'avant'),height:c.applied,plates:c.plates},{wheel:wid(lowSide,'arrière'),height:c.applied,plates:c.plates}]; // 2 cales égales, côté bas
-        refs=[wid(highSide,'avant'),wid(highSide,'arrière')];  // côté haut = référence (4 roues au sol)
-      }else if(rA<TOL){                           // --- CAS 2 : tangage seul ---
-        const c=cap(P,L,nMaxPair); mode2='end'; worst=c.resid; anyCapped=c.capped; heightLimited=c.heightLimited; plateLimited=c.plateLimited;  // 2 piles égales -> ≤ nMaxPair
-        chocks=[{wheel:wid('gauche',lowEnd),height:c.applied,plates:c.plates},{wheel:wid('droite',lowEnd),height:c.applied,plates:c.plates}]; // 2 cales égales, essieu bas
-        refs=[wid('gauche',highEnd),wid('droite',highEnd)];
-      }else{                                      // --- CAS 3 : les deux -> 3 POINTS ---
-        mode2='tripod';
-        const sidePair=rA>=pA;                    // on cale la paire de l'axe le plus incliné
-        // a = roue la plus basse (besoin le plus grand = R+P). b = l'autre roue de la paire.
-        const a={s:lowSide,e:lowEnd,need:R+P};
-        const b=sidePair?{s:lowSide,e:highEnd,need:R}:{s:highSide,e:lowEnd,need:P};
-        ignored=sidePair?wid(highSide,lowEnd):wid(lowSide,highEnd);  // la 4ᵉ roue : ignorée
-        // Géométrie fixe des 3 appuis (la hauteur appliquée dépend du nb de plaques choisi).
-        const p1={...pos(highSide,highEnd),z:znat(highSide,highEnd)};
-        const posA=pos(a.s,a.e),znA=znat(a.s,a.e), posB=pos(b.s,b.e),znB=znat(b.s,b.e);
-        // On CHERCHE le couple (na,nb) qui tient dans le stock (bld(na)+bld(nb) ≤ STOCK) et
-        // minimise la pente résiduelle du plan passant par les 3 appuis. Combinatoire ≤ 5×5.
-        // Objectif : si on peut passer SOUS tolérance, on prend le MOINS de plaques possible ;
-        // sinon on minimise la pente résiduelle. (évite de gaspiller des plaques pour 0,1°)
-        let best=null;
-        for(let na=1;na<=maxPlates;na++)for(let nb=1;nb<=maxPlates;nb++){
-          if(bld(na)+bld(nb)>STOCK) continue;
-          const w=planeResid(p1,{...posA,z:znA+heightOf(na)},{...posB,z:znB+heightOf(nb)}).worst;
-          const cand={na,nb,w,tot:bld(na)+bld(nb)};
-          if(!best){best=cand;continue;}
-          const okC=w<TOL, okB=best.w<TOL;
-          if(okC&&okB){ if(cand.tot<best.tot||(cand.tot===best.tot&&w<best.w-1e-9))best=cand; }  // tous deux OK -> moins de plaques
-          else if(okC&&!okB){ best=cand; }                                                        // ce couple atteint le niveau
-          else if(!okC&&!okB){ if(w<best.w-1e-9)best=cand; }                                       // aucun -> min pente
-        }
-        a.plates=best.na; a.applied=heightOf(best.na);
-        b.plates=best.nb; b.applied=heightOf(best.nb);
-        worst=best.w;
-        // "plafonné" si l'idéal (sans contrainte de stock) n'a pas pu être réalisé.
-        const idA=snap(a.need).plates, idB=snap(b.need).plates;
-        heightLimited=(a.need>maxReach+1e-9)||(b.need>maxReach+1e-9);
-        plateLimited=(bld(idA)+bld(idB)>STOCK);
-        anyCapped=heightLimited||plateLimited;
-        chocks=[{wheel:wid(a.s,a.e),height:a.applied,plates:a.plates},{wheel:wid(b.s,b.e),height:b.applied,plates:b.plates}];
-        refs=[wid(highSide,highEnd)];             // la roue la plus haute = référence
-      }
-    }
-    // Pour chaque roue calée : total de plaques de l'ESCALIER (soutenu jusqu'au sol).
-    // Un plateau de n plaques de haut = piles n + (n-1) + ... + 1 = n(n+1)/2 plaques.
-    chocks.forEach(ch=>{const n=ch.plates;ch.build=n*(n+1)/2;});
-    const totalBuild=chocks.reduce((s,ch)=>s+ch.build,0);  // plaques à prévoir au total (les 2 roues)
-    // Décalage entre les 2 piles (le long de la marche) = différence de hauteur en plaques × 21 cm.
-    // Ex. une roue monte de 2 plaques, l'autre d'1 -> delta = 1 plaque = 21 cm.
-    const PLATE_CM=21.7;                                   // longueur d'une plaque carrée (cm) — 217,2 mm
-    const deltaPlates=(chocks.length===2)?Math.abs(chocks[0].plates-chocks[1].plates):0;
-    const deltaCm=Math.round(deltaPlates*PLATE_CM);
-    // On renvoie tout, l'affichage (render) s'en sert.
-    return{L,W,maxH,maxReach,rA,pA,lowSide,lowEnd,level,mode2,chocks,refs,ignored,worst,anyCapped,heightLimited,plateLimited,totalBuild,deltaPlates,deltaCm,stock:STOCK};
+  const pending=()=>data.alerts.filter(a=>a.active&&['late','soon'].includes(status(a).k)).sort((a,b)=>a.due<b.due?-1:1);
+  function markDone(a){
+    const t=today(); a.lastDone=t;
+    if(a.every){
+      if(a.every.unit==='d') a.due=addDays(t,a.every.n);          // compté à partir d'aujourd'hui
+      else { let d=a.due; do{d=addPeriod(d,a.every.n,a.every.unit);}while(d<=t); a.due=d; } // garde la date anniversaire
+      toast('Fait. Prochaine fois : '+fmt(a.due));
+    } else { a.active=false; toast('Fait. Alerte désactivée.'); }
+    save(); render();
   }
 
-  /* ==================== G. AFFICHAGE (rendu du dessin) ==================== */
-  let pending=false;
-  // requestRender() : demande un rafraîchissement, mais au plus une fois par image (fluide).
-  function requestRender(){if(!pending){pending=true;requestAnimationFrame(()=>{pending=false;render();});}}
-  const f1=x=>x.toFixed(1).replace('.',',');   // formatte un nombre : 1 décimale, virgule française (angles)
-  const fc=x=>String(Math.round(x));           // formatte une valeur en cm : arrondi à l'entier, sans virgule
-  // setStatus() : écrit la ligne d'état + applique la couleur (ok/warn/bad)
-  function setStatus(t,cls){const s=$('status');s.textContent=t;s.className='status-line'+(cls?' '+cls:'');}
-  // badges() : correspondance roue -> son étiquette de hauteur
-  function badges(){return{'w-fl':'b-fl','w-fr':'b-fr','w-rl':'b-rl','w-rr':'b-rr'}}
-  // nom lisible d'une roue (pour la feuille Montage)
-  const WNAME={'w-fl':'Avant-gauche','w-fr':'Avant-droite','w-rl':'Arrière-gauche','w-rr':'Arrière-droite'};
-  // montage() : met à jour la feuille "Schéma de montage" (reco + surlignage des configs)
-  //   phase : 'off' (capteurs à activer), 'level' (déjà de niveau), 'chock' (il faut caler)
-  function montage(c,phase){
-    const reco=$('montageReco'); if(!reco) return;
-    [1,2,3,4,5].forEach(n=>{const h=$('hl'+n);if(h)h.style.display='none';});   // on éteint les surlignages
-    if(phase==='off'){ reco.innerHTML='<p>Active les capteurs et mesure pour voir la config à monter.</p>'; return; }
-    if(phase==='level'){ reco.innerHTML='<p>Van de niveau — rien à caler.</p>'; return; }
-    // phase 'chock' : une ligne par roue à caler + total, et on surligne les configs utilisées
-    let html='';
-    c.chocks.forEach(ch=>{
-      const n=ch.plates;                                   // niveau = nb de plaques du plateau (1..5)
-      const h=$('hl'+Math.min(5,Math.max(1,n))); if(h)h.style.display='';
-      html+='<p><b>'+WNAME[ch.wheel]+'</b> : '+fc(ch.height)+' cm · config '+n+' · <b>'+ch.build+' plaque'+(ch.build>1?'s':'')+'</b>'+(ch.capped?' (max)':'')+'</p>';
-    });
-    if(c.deltaPlates>0){
-      html+='<p><b>Décalage des 2 piles :</b> '+c.deltaPlates+' plaque'+(c.deltaPlates>1?'s':'')+' de 21,7 cm (~'+c.deltaCm+' cm) le long de la marche, entre les deux assemblages.</p>';
-    }
-    const warn=c.worst>=TOL;   // on n'alerte que si la pente obtenue dépasse la tolérance
-    html+='<p style="color:var(--mut)">Total à monter : <b>'+c.totalBuild+' / '+c.stock+' plaques</b>'+(warn&&c.plateLimited?' · ⚠ limité par le stock':'')+(warn&&c.heightLimited?' · ⚠ hauteur max atteinte':'')+'.</p>';
-    reco.innerHTML=html;
-  }
-  // clearWheels() : remet toutes les roues, étiquettes et croix à zéro avant de redessiner
-  function clearWheels(){
-    ['w-fl','w-fr','w-rl','w-rr'].forEach(id=>$(id).classList.remove('hot','hotbad','susp','fixe','ignored'));
-    ['x-fl','x-fr','x-rl','x-rr'].forEach(id=>{const g=$(id);if(g)g.style.display='none';});
-    ['b-fl','b-fr','b-rl','b-rr'].forEach(id=>{const g=$(id);g.style.display='none';g.classList.remove('role-chock','role-fixe','role-susp');const u=g.querySelector('.bunit');if(u)u.style.display='';});
-    ['o-fl','o-fr','o-rl','o-rr'].forEach(id=>{const g=$(id);if(g)g.style.display='none';});
-  }
+  /* =================== NAVIGATION (#accueil, #checklists, #list/<id>, #alertes, #reglages) =================== */
+  function route(){const h=location.hash.slice(1)||'accueil';const [v,arg]=h.split('/');return {v,arg};}
+  window.addEventListener('hashchange',render);
 
-  // moveBall() : place la bille. Elle roule vers le point bas (côté + extrémité bas).
-  // On convertit l'angle en fraction (angle/MAXA) puis en déplacement dans le dessin.
-  function moveBall(rA,pA,lowSide,lowEnd,color){
-    const mx=Math.min(rA/MAXA,1),my=Math.min(pA/MAXA,1);          // fractions (max 1 = bord)
-    const bx=C.x+(lowSide==='droite'?1:-1)*mx*C.hx;               // x : droite = +, gauche = -
-    const by=C.y+(lowEnd==='avant'?-1:1)*my*C.hy;                 // y : avant = haut (-), arrière = bas (+)
-    const b=$('ball');b.setAttribute('cx',bx.toFixed(1));b.setAttribute('cy',by.toFixed(1));
-    b.setAttribute('fill',color==='green'?'url(#gGreen)':'url(#gAmber)');
-  }
-
-  // render() : dessine tout à partir du résultat de compute()
   function render(){
-    const c=compute();
-    $('liveRoll').textContent=f1(c.rA); $('livePitch').textContent=f1(c.pA);  // lecture live (réglages)
-    clearWheels();
-    $('stagger').textContent='';
-    const body=$('body'),center=$('centerTxt');
-    body.classList.remove('ok'); center.style.display='none';
+    const {v,arg}=route();
+    document.querySelectorAll('nav.tabs a[data-tab]').forEach(a=>a.classList.toggle('sel',a.dataset.tab===(v==='list'?'checklists':v)));
+    $('headActions').innerHTML='';
+    ({accueil:vHome,checklists:vLists,list:()=>vList(arg),alertes:vAlerts,reglages:vSettings}[v]||vHome)();
+    const n=pending().length;
+    const dot=$('alertDot'); dot.textContent=n; dot.style.display=n?'grid':'none';
+    if('setAppBadge' in navigator){ (n?navigator.setAppBadge(n):navigator.clearAppBadge()).catch(()=>{}); }
+    $('view').parentElement.parentElement.scrollTop=0;
+  }
+  function head(html){$('headActions').innerHTML=html;}
+  const GEAR='<a class="iconbtn" href="#reglages" aria-label="Réglages"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg></a>';
 
-    // Cas particulier : capteurs pas encore activés -> on invite à les activer
-    if(mode==='sensor'&&!listening){
-      moveBall(0,0,'droite','avant','amber');
-      setStatus('Active les capteurs pour mesurer.','');
-      montage(null,'off');
-      return;
-    }
-    // Cas : déjà de niveau -> bille verte au centre, van vert, texte "de niveau"
-    if(c.level){
-      moveBall(0,0,'droite','avant','green');
-      body.classList.add('ok'); center.style.display='';
-      setStatus('Van de niveau','ok');
-      montage(null,'level');
-      return;
-    }
+  /* ---------- Accueil ---------- */
+  function vHome(){
+    head(GEAR);
+    const p=pending();
+    let h='<h2>À faire bientôt</h2>';
+    h+=p.length?p.map(alertCard).join(''):'<div class="card empty">Rien d\'urgent. Prochaine alerte : '+nextTxt()+'</div>';
+    h+='<h2>Checklists</h2>';
+    h+=data.lists.map(listCard).join('');
+    h+='<div class="card row" style="cursor:pointer" onclick="location.href=\'niveleur.html\'"><div class="grow"><b>Niveleur</b><div class="muted">Mettre le van de niveau avec les cales</div></div><span class="faint">›</span></div>';
+    $('view').innerHTML=h; bindAlertButtons();
+  }
+  function nextTxt(){const a=data.alerts.filter(x=>x.active).sort((a,b)=>a.due<b.due?-1:1)[0];return a?esc(a.title)+' — '+fmt(a.due):'aucune.';}
 
-    // Cas général : il faut caler
-    const strong=c.worst>=1.5;                    // "reste très incliné" -> rouge
-    moveBall(c.rA,c.pA,c.lowSide,c.lowEnd,'amber');
-    const bmap=badges();
-    // label() : affiche une étiquette (nombre + unité, ou texte "fixe"/"réf") sur une roue
-    function label(id,cls,txt,unit){
-      const g=$(bmap[id]); g.style.display=''; g.classList.add(cls);
-      g.querySelector('.bnum').textContent=txt;
-      const u=g.querySelector('.bunit'); if(unit){u.style.display='';u.textContent=unit;} else {u.style.display='none';}
-    }
-    // 1) roues à caler (orange) avec leur hauteur
-    c.chocks.forEach(ch=>{
-      $(ch.wheel).classList.add(strong?'hotbad':'hot');
-      label(ch.wheel,'role-chock',fc(ch.height),'cm');
-      const oe=$('o'+ch.wheel.slice(1));   // 'w-rl' -> 'o-rl' : nb de plaques de l'escalier, SOUS le pneu
-      if(oe){ oe.textContent=ch.build+(ch.build>1?' plaques':' plaque'); oe.style.display=''; }
+  /* ---------- Liste des checklists ---------- */
+  function listCard(l){
+    const it=l.items.filter(i=>!i.group),d=it.filter(i=>i.done).length,pc=it.length?Math.round(100*d/it.length):0;
+    const sub=l.completedAt&&d===0?'Dernière fois terminée le '+fmt(l.completedAt):d+' / '+it.length+(d===it.length&&it.length?' — terminée ✓':'');
+    return '<a class="card" style="display:block;text-decoration:none" href="#list/'+l.id+'"><div class="row"><div class="grow"><b>'+esc(l.title)+'</b><div class="muted">'+sub+'</div></div><span class="faint">›</span></div><div class="bar"><i style="width:'+pc+'%"></i></div></a>';
+  }
+  function vLists(){
+    head('<button class="iconbtn" id="addList" aria-label="Nouvelle checklist"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>');
+    $('view').innerHTML='<h2>Mes checklists</h2>'+(data.lists.length?data.lists.map(listCard).join(''):'<div class="card empty">Aucune checklist.</div>');
+    $('addList').onclick=()=>{const t=prompt('Nom de la nouvelle checklist :');if(t&&t.trim()){const l={id:uid(),title:t.trim(),items:[],completedAt:null};data.lists.push(l);save();location.hash='list/'+l.id+'/edit';}};
+  }
+
+  /* ---------- Une checklist ---------- */
+  let editing=false,lastList=null;
+  function vList(id){
+    if(id!==lastList){editing=false;lastList=id;}
+    const l=data.lists.find(x=>x.id===id); if(!l){location.hash='checklists';return;}
+    if(location.hash.endsWith('/edit')){editing=true;history.replaceState(null,'','#list/'+id);}
+    head('<a class="iconbtn" href="#checklists" aria-label="Retour"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></a>'+
+         '<button class="iconbtn" id="tEdit" aria-label="Modifier"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg></button>');
+    const it=l.items.filter(i=>!i.group),d=it.filter(i=>i.done).length;
+    let h='<div class="row" style="margin:10px 2px 4px"><div class="grow"><div style="font-size:20px;font-weight:700">'+esc(l.title)+'</div><div class="muted">'+d+' / '+it.length+' fait'+(d>1?'s':'')+(l.completedAt?' · terminée le '+fmt(l.completedAt):'')+'</div></div></div>';
+    h+='<div class="bar" style="margin:6px 2px 12px"><i style="width:'+(it.length?100*d/it.length:0)+'%"></i></div>';
+    h+='<div class="card '+(editing?'editing':'')+'"><ul class="items">';
+    if(!l.items.length)h+='<li class="empty" style="border:0">Liste vide — touche le crayon pour ajouter des éléments.</li>';
+    l.items.forEach((i,k)=>{
+      if(i.group){h+='<li class="group"><span class="grow">'+esc(i.group)+'</span><span class="edit-only">'+tools(k)+'</span></li>';return;}
+      h+='<li data-k="'+k+'" class="'+(i.done?'done':'')+'"><button class="chk" aria-label="Cocher"><svg viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></svg></button>'+
+        '<div class="grow"><div class="itxt">'+esc(i.text)+'</div>'+(i.note?'<div class="inote">'+esc(i.note)+'</div>':'')+'</div><span class="edit-only">'+tools(k)+'</span></li>';
     });
-    // 2) roue(s) de référence (vert) : "fixe" (cas 1/2) ou "réf" (cas 3 points)
-    (c.refs||[]).forEach(id=>{ $(id).classList.add('fixe'); label(id,'role-fixe', c.mode2==='tripod'?'réf':'fixe'); });
-    // 3) roue ignorée (gris + croix), seulement en mode 3 points
-    if(c.ignored){ $(c.ignored).classList.add('ignored'); const x=$('x'+c.ignored.slice(1)); if(x)x.style.display=''; }
-    // 4) rappel : total de plaques à monter (les 2 escaliers) + décalage des piles (+ alerte si > 20)
-    const tot=c.totalBuild;
-    if(tot>0){
-      let s='À monter : '+tot+'/'+c.stock+' plaque'+(c.stock>1?'s':'');
-      if(c.deltaPlates>0) s+=' · décalage des 2 piles : '+c.deltaPlates+' plaque'+(c.deltaPlates>1?'s':'')+' (~'+c.deltaCm+' cm, sens de la marche)';
-      $('stagger').textContent=s;
-    }
-    montage(c,'chock');   // tient à jour la feuille "Schéma de montage"
+    h+='</ul>';
+    h+='<div class="btns edit-only" style="margin-top:12px"><button class="act small" id="addItem">+ Élément</button><button class="act small" id="addGroup">+ Section</button><button class="act small" id="renList">Renommer</button><button class="act small danger" id="delList">Supprimer la liste</button></div>';
+    h+='</div>';
+    if(!editing){
+      h+='<div class="btns" style="margin-top:6px">'+
+        (d===it.length&&it.length?'<button class="act go" id="finish">Terminer et réinitialiser</button>':'')+
+        '<button class="act" id="reset">Tout décocher</button></div>';
+    } else h+='<div class="btns"><button class="act go" id="doneEdit">Terminer la modification</button></div>';
+    $('view').innerHTML=h;
+    function tools(k){return '<button class="mini" data-act="up" data-k="'+k+'" aria-label="Monter">↑</button><button class="mini" data-act="edit" data-k="'+k+'" aria-label="Modifier">✎</button><button class="mini" data-act="del" data-k="'+k+'" aria-label="Supprimer">×</button>';}
 
-    // Ligne d'état : "À plat une fois calé" ou "Restera ~x°..." (honnête sur le résiduel).
-    // On se base sur la pente obtenue : si elle est sous tolérance, c'est "à plat", même si on a
-    // frôlé une limite (la cale la plus haute possible suffit déjà).
-    if(c.worst<TOL){
-      setStatus('À plat une fois calé'+(c.mode2==='tripod'?' · 1 roue ignorée (pend)':''),'ok');
-    }else{
-      let t='Restera ~'+f1(c.worst)+'°';
-      if(c.mode2==='side') t+=' avant-arrière'; else if(c.mode2==='end') t+=' gauche-droite';
-      if(c.anyCapped){ let r=[]; if(c.heightLimited)r.push('hauteur max '+fc(c.maxReach)+' cm'); if(c.plateLimited)r.push('stock '+c.stock+' plaques'); t+=' (limité : '+r.join(' + ')+')'; }
-      if(c.mode2==='tripod') t+=' · 1 roue ignorée';
-      setStatus(t, strong?'bad':'warn');
-    }
+    $('tEdit').onclick=()=>{editing=!editing;vList(id);};
+    $('view').querySelectorAll('li[data-k]').forEach(li=>{
+      const toggle=()=>{if(editing)return;const i=l.items[+li.dataset.k];i.done=!i.done;save();
+        const all=l.items.filter(x=>!x.group);if(all.length&&all.every(x=>x.done))toast('Checklist terminée ✓');vList(id);};
+      li.querySelector('.chk').onclick=toggle; li.querySelector('.itxt').onclick=toggle;
+    });
+    $('view').querySelectorAll('button.mini').forEach(b=>b.onclick=()=>{
+      const k=+b.dataset.k,i=l.items[k];
+      if(b.dataset.act==='del'){if(confirm('Supprimer « '+(i.text||i.group)+' » ?')){l.items.splice(k,1);save();vList(id);}}
+      if(b.dataset.act==='up'&&k>0){[l.items[k-1],l.items[k]]=[l.items[k],l.items[k-1]];save();vList(id);}
+      if(b.dataset.act==='edit')itemForm(l,i);
+    });
+    const on=(x,f)=>{const e=$(x);if(e)e.onclick=f;};
+    on('addItem',()=>itemForm(l,null));
+    on('addGroup',()=>{const g=prompt('Nom de la section :');if(g&&g.trim()){l.items.push({id:uid(),group:g.trim()});save();vList(id);}});
+    on('renList',()=>{const t=prompt('Nouveau nom :',l.title);if(t&&t.trim()){l.title=t.trim();save();vList(id);}});
+    on('delList',()=>{if(confirm('Supprimer la checklist « '+l.title+' » ?')){data.lists=data.lists.filter(x=>x!==l);save();editing=false;location.hash='checklists';}});
+    on('doneEdit',()=>{editing=false;vList(id);});
+    on('reset',()=>{if(confirm('Décocher tous les éléments ?')){l.items.forEach(i=>i.done=false);save();vList(id);}});
+    on('finish',()=>{l.completedAt=today();l.items.forEach(i=>i.done=false);save();toast('Enregistrée comme terminée le '+fmt(l.completedAt));vList(id);});
+  }
+  function itemForm(l,i){
+    openSheet('<div class="title">'+(i?(i.group?'Section':'Élément'):'Nouvel élément')+'</div>'+
+      (i&&i.group?'<label>Nom</label><input class="inp" id="fText" value="'+esc(i.group)+'">':
+      '<label>Texte</label><input class="inp" id="fText" value="'+esc(i?i.text:'')+'"><label>Précision (facultatif)</label><textarea class="inp" id="fNote">'+esc(i?i.note:'')+'</textarea>')+
+      '<div class="btns" style="margin-top:16px"><button class="act go" id="fOk">Enregistrer</button><button class="act" id="fCancel">Annuler</button></div>',
+      ()=>{const t=$('fText').value.trim();if(!t)return false;
+        if(i&&i.group)i.group=t; else if(i){i.text=t;i.note=$('fNote').value.trim();} else l.items.push({id:uid(),text:t,note:$('fNote').value.trim(),done:false});
+        save();vList(l.id);});
+    setTimeout(()=>$('fText').focus(),50);
   }
 
-  /* ==================== H. Réglages + écouteurs + démarrage ==================== */
-  // applyMode() : affiche/masque les champs selon le mode Capteur/Manuel
-  function applyMode(){
-    $('modeSensor').classList.toggle('sel',mode==='sensor');
-    $('modeManual').classList.toggle('sel',mode==='manual');
-    $('manualFields').style.display=(mode==='manual')?'block':'none';
-    updateBtn();
+  /* ---------- Alertes ---------- */
+  function alertCard(a){
+    const s=status(a);
+    return '<div class="card"><div class="row" style="align-items:flex-start"><div class="grow"><b>'+esc(a.title)+'</b>'+
+      '<div class="muted">'+fmt(a.due)+(a.every?' · '+everyTxt(a.every):'')+'</div></div><span class="pill '+s.k+'">'+s.txt+'</span></div>'+
+      (a.note?'<div class="inote" style="margin-top:6px">'+esc(a.note)+'</div>':'')+
+      (a.lastDone?'<div class="faint" style="margin-top:4px">Dernière fois : '+fmt(a.lastDone)+'</div>':'')+
+      '<div class="btns" style="margin-top:10px">'+(a.active?'<button class="act small go" data-done="'+a.id+'">Fait</button>':'')+
+      (a.link?'<button class="act small" data-link="'+esc(a.link)+'">Ouvrir la checklist</button>':'')+
+      '<button class="act small" data-edit="'+a.id+'">Modifier</button><button class="act small" data-ics="'+a.id+'">Agenda</button></div></div>';
   }
-  function switchMode(m){mode=m;held=false;applyMode();persist();requestRender();}
+  function bindAlertButtons(){
+    const find=id=>data.alerts.find(a=>a.id===id);
+    document.querySelectorAll('[data-done]').forEach(b=>b.onclick=()=>markDone(find(b.dataset.done)));
+    document.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>alertForm(find(b.dataset.edit)));
+    document.querySelectorAll('[data-ics]').forEach(b=>b.onclick=()=>downloadICS([find(b.dataset.ics)]));
+    document.querySelectorAll('[data-link]').forEach(b=>b.onclick=()=>{const l=data.lists.find(x=>x.title===b.dataset.link);location.hash=l?'list/'+l.id:'checklists';});
+  }
+  function vAlerts(){
+    head('<button class="iconbtn" id="addAlert" aria-label="Nouvelle alerte"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>');
+    const act=data.alerts.filter(a=>a.active).sort((a,b)=>a.due<b.due?-1:1),off=data.alerts.filter(a=>!a.active);
+    let h='<h2>Alertes actives</h2>'+(act.length?act.map(alertCard).join(''):'<div class="card empty">Aucune alerte active.</div>');
+    if(off.length)h+='<h2>Désactivées / terminées</h2>'+off.map(alertCard).join('');
+    h+='<div class="btns" style="margin-top:8px"><button class="act" id="icsAll">Tout ajouter à l\'agenda</button></div>';
+    h+='<p class="note" style="margin-top:12px">Les notifications de l\'app s\'affichent quand tu l\'ouvres. Pour être prévenu même app fermée, ajoute les alertes à l\'agenda du téléphone (fichier .ics, avec répétition et rappel).</p>';
+    $('view').innerHTML=h; bindAlertButtons();
+    $('addAlert').onclick=()=>alertForm(null);
+    $('icsAll').onclick=()=>downloadICS(act);
+  }
+  function alertForm(a){
+    const e=a&&a.every;
+    openSheet('<div class="title">'+(a?'Modifier l\'alerte':'Nouvelle alerte')+'</div>'+
+      '<label>Titre</label><input class="inp" id="aT" value="'+esc(a?a.title:'')+'">'+
+      '<label>Prochaine échéance</label><input class="inp" type="date" id="aD" value="'+(a?a.due:addDays(today(),7))+'">'+
+      '<div class="fields"><div><label>Répétition</label><select class="inp" id="aU">'+
+        '<option value="">Aucune</option><option value="d"'+(e&&e.unit==='d'?' selected':'')+'>Tous les N jours</option>'+
+        '<option value="m"'+(e&&e.unit==='m'?' selected':'')+'>Tous les N mois</option><option value="y"'+(e&&e.unit==='y'?' selected':'')+'>Tous les N ans</option></select></div>'+
+      '<div><label>N</label><input class="inp" type="number" min="1" id="aN" value="'+(e?e.n:1)+'"></div></div>'+
+      '<label>Prévenir combien de jours avant</label><input class="inp" type="number" min="0" id="aL" value="'+(a?a.lead:7)+'">'+
+      '<label>Note</label><textarea class="inp" id="aNote">'+esc(a?a.note:'')+'</textarea>'+
+      '<label class="switch"><input type="checkbox" id="aA" '+(!a||a.active?'checked':'')+'> Alerte active</label>'+
+      '<div class="btns" style="margin-top:16px"><button class="act go" id="fOk">Enregistrer</button><button class="act" id="fCancel">Annuler</button>'+
+      (a?'<button class="act danger" id="aDel">Supprimer</button>':'')+'</div>',
+      ()=>{const t=$('aT').value.trim(),d=$('aD').value;if(!t||!d){toast('Titre et date obligatoires');return false;}
+        const u=$('aU').value,n=Math.max(1,parseInt($('aN').value)||1);
+        const o=a||{id:uid(),lastDone:null};
+        Object.assign(o,{title:t,due:d,every:u?{n,unit:u}:null,lead:Math.max(0,parseInt($('aL').value)||0),note:$('aNote').value.trim(),active:$('aA').checked});
+        if(!a)data.alerts.push(o); save(); render();});
+    const del=$('aDel'); if(del)del.onclick=()=>{if(confirm('Supprimer cette alerte ?')){data.alerts=data.alerts.filter(x=>x!==a);save();closeSheet();render();}};
+  }
 
-  // --- Écouteurs d'événements (clics, saisies) ---
-  $('primaryBtn').addEventListener('click',primaryAction);
-  $('van').addEventListener('click',()=>{ if(mode==='sensor'&&listening) startMeasure(); }); // toucher le van = mesurer
-  $('openSettings').addEventListener('click',()=>{$('settings').classList.add('open');$('settings').setAttribute('aria-hidden','false');});
-  $('closeSettings').addEventListener('click',()=>{$('settings').classList.remove('open');$('settings').setAttribute('aria-hidden','true');});
-  // Feuille MONTAGE : s'ouvre via le bouton escalier ; son contenu est tenu à jour par render().
-  $('openMontage').addEventListener('click',()=>{$('montage').classList.add('open');$('montage').setAttribute('aria-hidden','false');requestRender();});
-  $('closeMontage').addEventListener('click',()=>{$('montage').classList.remove('open');$('montage').setAttribute('aria-hidden','true');});
-  $('modeSensor').addEventListener('click',()=>switchMode('sensor'));
-  $('modeManual').addEventListener('click',()=>switchMode('manual'));
-  $('flipLR').addEventListener('click',()=>{flipLR=!flipLR;$('flipLR').classList.toggle('on',flipLR);persist();requestRender();});
-  $('flipFB').addEventListener('click',()=>{flipFB=!flipFB;$('flipFB').classList.toggle('on',flipFB);persist();requestRender();});
-  // À chaque modif d'un champ : mémoriser + recalculer
-  ['wb','tr','mh','kh0','khadd','np'].forEach(id=>$(id).addEventListener('input',()=>{persist();flashSaved();requestRender();}));
-  ['mRoll','mPitch'].forEach(id=>$(id).addEventListener('input',()=>{persist();requestRender();}));
+  /* ---------- Export agenda (.ics) ---------- */
+  function downloadICS(list){
+    if(!list.length){toast('Aucune alerte à exporter');return;}
+    const d8=s=>s.replace(/-/g,''),icsEsc=s=>String(s||'').replace(/\\/g,'\\\\').replace(/[,;]/g,m=>'\\'+m).replace(/\n/g,'\\n');
+    const stamp=new Date().toISOString().replace(/[-:]/g,'').slice(0,15)+'Z';
+    const freq={d:'DAILY',m:'MONTHLY',y:'YEARLY'};
+    let s='BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//HoshiVan//FR\r\nCALSCALE:GREGORIAN\r\n';
+    list.forEach(a=>{
+      s+='BEGIN:VEVENT\r\nUID:'+a.id+'@hoshivan\r\nDTSTAMP:'+stamp+'\r\nDTSTART;VALUE=DATE:'+d8(a.due)+'\r\nDTEND;VALUE=DATE:'+d8(addDays(a.due,1))+
+        '\r\nSUMMARY:'+icsEsc('🚐 '+a.title)+'\r\n'+(a.note?'DESCRIPTION:'+icsEsc(a.note)+'\r\n':'')+
+        (a.every?'RRULE:FREQ='+freq[a.every.unit]+';INTERVAL='+a.every.n+'\r\n':'')+
+        'BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:'+icsEsc(a.title)+'\r\nTRIGGER:-P'+(a.lead||0)+'DT0H\r\nEND:VALARM\r\nEND:VEVENT\r\n';
+    });
+    s+='END:VCALENDAR\r\n';
+    download(new Blob([s],{type:'text/calendar'}),list.length===1?'hoshivan-'+slug(list[0].title)+'.ics':'hoshivan-alertes.ics');
+  }
+  const slug=s=>s.normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+  function download(blob,name){
+    const f=new File([blob],name,{type:blob.type});
+    // Sur téléphone : feuille de partage (ouvrir dans Agenda) ; sinon téléchargement classique
+    if(navigator.canShare&&navigator.canShare({files:[f]})){navigator.share({files:[f],title:name}).catch(()=>{});return;}
+    const u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),2000);
+  }
 
-  render();   // premier affichage
+  /* ---------- Réglages : notifications, sauvegarde ---------- */
+  function vSettings(){
+    head('<a class="iconbtn" href="#accueil" aria-label="Retour"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></a>');
+    const perm='Notification' in window?Notification.permission:'unsupported';
+    $('view').innerHTML='<h2>Notifications</h2><div class="card"><div class="note">'+
+      (perm==='unsupported'?'Ce navigateur ne gère pas les notifications. Sur iPhone, installe d\'abord l\'app sur l\'écran d\'accueil (Partager › Sur l\'écran d\'accueil).':
+       'À chaque ouverture, l\'app te notifie les alertes en retard ou proches (une fois par jour) et affiche leur nombre sur l\'icône.')+
+      '</div><label class="switch"><input type="checkbox" id="sN" '+(data.settings.notify&&perm==='granted'?'checked':'')+(perm==='unsupported'?' disabled':'')+'> Activer les notifications</label>'+
+      (perm==='denied'?'<div class="faint" style="margin-top:6px">Notifications bloquées dans les réglages du téléphone pour ce site.</div>':'')+'</div>'+
+      '<h2>Sauvegarde</h2><div class="card"><div class="note">Les données restent sur ce téléphone. Exporte une sauvegarde de temps en temps (ou pour changer de téléphone).</div>'+
+      '<div class="btns" style="margin-top:10px"><button class="act" id="sExp">Exporter</button><button class="act" id="sImp">Importer</button><input type="file" id="sFile" accept="application/json,.json" hidden></div></div>'+
+      '<h2>Réinitialiser</h2><div class="card"><div class="note">Remet les checklists et alertes d\'origine. Les réglages du niveleur ne sont pas touchés.</div>'+
+      '<div class="btns" style="margin-top:10px"><button class="act danger" id="sReset">Réinitialiser HoshiVan</button></div></div>'+
+      '<p class="faint" style="text-align:center;margin-top:18px">HoshiVan v'+VERSION+' — données issues des notices Bavaria, Renault Trafic, Thetford et du contrat d\'extension de garantie.</p>';
+    $('sN').onchange=async e=>{
+      if(e.target.checked){const p=await Notification.requestPermission();data.settings.notify=p==='granted';if(p!=='granted'){e.target.checked=false;toast('Autorisation refusée');}else{data.settings.lastNotified=null;notifyDue();}}
+      else data.settings.notify=false;
+      save();
+    };
+    $('sExp').onclick=()=>download(new Blob([JSON.stringify({app:'hoshivan',exported:new Date().toISOString(),data},null,1)],{type:'application/json'}),'hoshivan-sauvegarde-'+today()+'.json');
+    $('sImp').onclick=()=>$('sFile').click();
+    $('sFile').onchange=e=>{const f=e.target.files[0];if(!f)return;f.text().then(t=>{
+      try{const j=JSON.parse(t),d=j.data||j;if(!Array.isArray(d.lists)||!Array.isArray(d.alerts))throw 0;
+        if(confirm('Remplacer les données actuelles par cette sauvegarde ?')){data=d;data.settings=data.settings||{};save();toast('Sauvegarde importée');location.hash='accueil';render();}}
+      catch(err){toast('Fichier non reconnu');}});};
+    $('sReset').onclick=()=>{if(confirm('Effacer toutes tes checklists et alertes et revenir aux données d\'origine ?')){data=defaults();save();toast('Réinitialisé');location.hash='accueil';}};
+  }
 
-  // Enregistre le service worker (cache hors-ligne). Sans effet dans l'aperçu, actif sur le tél.
-  if('serviceWorker' in navigator){window.addEventListener('load',()=>{navigator.serviceWorker.register('sw.js').catch(()=>{});});}
+  /* ---------- Notifications à l'ouverture ---------- */
+  async function notifyDue(){
+    if(!data.settings.notify||!('Notification' in window)||Notification.permission!=='granted')return;
+    if(data.settings.lastNotified===today())return;
+    const p=pending(); if(!p.length)return;
+    data.settings.lastNotified=today(); save();
+    const body=p.slice(0,4).map(a=>'• '+a.title+' ('+status(a).txt+')').join('\n');
+    const opt={body,icon:'icon-192.png',badge:'icon-192.png',tag:'hoshivan-due'};
+    try{const r=await navigator.serviceWorker.ready;r.showNotification('HoshiVan — '+p.length+' alerte'+(p.length>1?'s':''),opt);}
+    catch(e){try{new Notification('HoshiVan',opt);}catch(_){}}
+  }
+
+  /* ---------- Feuille modale + toast ---------- */
+  function openSheet(html,onOk){
+    $('sheetBox').innerHTML=html; $('sheet').classList.add('open');
+    $('fCancel').onclick=closeSheet;
+    $('fOk').onclick=()=>{if(onOk()!==false)closeSheet();};
+  }
+  function closeSheet(){$('sheet').classList.remove('open');}
+  $('sheet').addEventListener('click',e=>{if(e.target.id==='sheet')closeSheet();});
+  let tt; function toast(m){const t=$('toast');t.textContent=m;t.classList.add('show');clearTimeout(tt);tt=setTimeout(()=>t.classList.remove('show'),2400);}
+
+  /* ---------- Démarrage ---------- */
+  render();
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden){render();notifyDue();}});
+  if('serviceWorker' in navigator){navigator.serviceWorker.register('sw.js').then(()=>notifyDue()).catch(()=>{});}
 })();
 </script>
 </body>

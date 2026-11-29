@@ -1,6 +1,7 @@
-const CACHE = 'niveleur-van-v2';
+// Service worker HoshiVan : cache hors-ligne de l'accueil, du niveleur et des icônes.
+const CACHE = 'hoshivan-v3';
 const ASSETS = [
-  './', './index.html', './manifest.webmanifest',
+  './', './index.html', './niveleur.html', './manifest.webmanifest',
   './icon-192.png', './icon-512.png', './apple-touch-icon.png'
 ];
 
@@ -18,10 +19,12 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;
   const isHTML = req.mode === 'navigate' || (req.headers.get('accept') || '').includes('text/html');
   if (isHTML) {
-    // réseau d'abord : les mises à jour s'affichent sans vider le cache ; hors-ligne → cache
+    // réseau d'abord (mises à jour immédiates) ; hors-ligne → la page en cache (chaque page séparément)
+    const url = new URL(req.url);
+    const key = url.pathname.endsWith('niveleur.html') ? './niveleur.html' : './index.html';
     e.respondWith(
-      fetch(req).then(r => { const c = r.clone(); caches.open(CACHE).then(x => x.put('./index.html', c)); return r; })
-        .catch(() => caches.match('./index.html'))
+      fetch(req).then(r => { const c = r.clone(); caches.open(CACHE).then(x => x.put(key, c)); return r; })
+        .catch(() => caches.match(key))
     );
   } else {
     // statique : cache d'abord
@@ -31,4 +34,13 @@ self.addEventListener('fetch', e => {
       }))
     );
   }
+});
+
+// Toucher une notification ouvre (ou ramène au premier plan) l'onglet Alertes
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  e.waitUntil(clients.matchAll({ type: 'window', includeUncontrolled: true }).then(ws => {
+    for (const w of ws) { if ('focus' in w) { w.navigate('./index.html#alertes'); return w.focus(); } }
+    return clients.openWindow('./index.html#alertes');
+  }));
 });
