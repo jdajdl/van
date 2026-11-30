@@ -158,7 +158,7 @@
 <script>
 (function(){
   'use strict';
-  const VERSION='1.1';
+  const VERSION='1.2';
   const KEY='hoshivan-data';
   const $=id=>document.getElementById(id);
   const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -302,7 +302,16 @@
   /* =================== STOCKAGE =================== */
   let data;
   try{data=JSON.parse(localStorage.getItem(KEY)||'null');}catch(e){data=null;}
-  if(!data||!Array.isArray(data.lists)){data=defaults();save();}
+
+  /* =================== JOURNAL HORODATÉ ===================
+     Chaque manipulation est ajoutée à data.log : {t: date-heure ISO, k: catégorie, m: message}.
+     Il fait partie des données : il est donc inclus dans l'export et restauré à l'import.
+     Plafonné à 5000 lignes (les plus anciennes partent en premier). */
+  const LOG_MAX=5000;
+  function log(k,m){data.log.push({t:new Date().toISOString(),k,m});if(data.log.length>LOG_MAX)data.log.splice(0,data.log.length-LOG_MAX);save();}
+  const q=s=>'« '+s+' »';
+  if(!data||!Array.isArray(data.lists)){data=defaults();data.log=[];save();log('app','Première ouverture : données d\'origine créées');}
+  if(!Array.isArray(data.log)){data.log=[];log('app','Journal activé (HoshiVan v1.2)');}
   function save(){try{localStorage.setItem(KEY,JSON.stringify(data));}catch(e){toast('Impossible d\'enregistrer (stockage plein ?)');}}
   // Demande au navigateur de ne pas effacer les données en cas de manque de place
   if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
@@ -318,13 +327,14 @@
   }
   const pending=()=>data.alerts.filter(a=>a.active&&['late','soon'].includes(status(a).k)).sort((a,b)=>a.due<b.due?-1:1);
   function markDone(a){
-    const t=today(); a.lastDone=t;
+    const t=today(); a.lastDone=t; const was=a.due;
     if(a.every){
       if(a.every.unit==='d') a.due=addDays(t,a.every.n);          // compté à partir d'aujourd'hui
       else { let d=a.due; do{d=addPeriod(d,a.every.n,a.every.unit);}while(d<=t); a.due=d; } // garde la date anniversaire
       toast('Fait. Prochaine fois : '+fmt(a.due));
     } else { a.active=false; toast('Fait. Alerte désactivée.'); }
-    save(); render();
+    log('alerte','Alerte faite : '+q(a.title)+' (échéance '+fmt(was)+')'+(a.active?' → prochaine '+fmt(a.due):' → désactivée'));
+    render();
   }
 
   /* =================== NAVIGATION (#accueil, #checklists, #list/<id>, #alertes, #reglages) =================== */
@@ -335,7 +345,7 @@
     const {v,arg}=route();
     document.querySelectorAll('nav.tabs a[data-tab]').forEach(a=>a.classList.toggle('sel',a.dataset.tab===(v==='list'?'checklists':v)));
     $('headActions').innerHTML='';
-    ({accueil:vHome,checklists:vLists,list:()=>vList(arg),alertes:vAlerts,reglages:vSettings}[v]||vHome)();
+    ({accueil:vHome,checklists:vLists,list:()=>vList(arg),alertes:vAlerts,reglages:vSettings,journal:vJournal}[v]||vHome)();
     const n=pending().length;
     const dot=$('alertDot'); dot.textContent=n; dot.style.display=n?'grid':'none';
     if('setAppBadge' in navigator){ (n?navigator.setAppBadge(n):navigator.clearAppBadge()).catch(()=>{}); }
@@ -345,8 +355,9 @@
   const GEAR='<a class="iconbtn" href="#reglages" aria-label="Réglages"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg></a>';
 
   /* ---------- Accueil ---------- */
+  const JOUR='<a class="iconbtn" href="#journal" aria-label="Journal"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></a>';
   function vHome(){
-    head(GEAR);
+    head(JOUR+GEAR);
     const p=pending();
     let h='<h2>À faire bientôt</h2>';
     h+=p.length?p.map(alertCard).join(''):'<div class="card empty">Rien d\'urgent. Prochaine alerte : '+nextTxt()+'</div>';
@@ -366,7 +377,7 @@
   function vLists(){
     head('<button class="iconbtn" id="addList" aria-label="Nouvelle checklist"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>');
     $('view').innerHTML='<h2>Mes checklists</h2>'+(data.lists.length?data.lists.map(listCard).join(''):'<div class="card empty">Aucune checklist.</div>');
-    $('addList').onclick=()=>{const t=prompt('Nom de la nouvelle checklist :');if(t&&t.trim()){const l={id:uid(),title:t.trim(),items:[],completedAt:null};data.lists.push(l);save();location.hash='list/'+l.id+'/edit';}};
+    $('addList').onclick=()=>{const t=prompt('Nom de la nouvelle checklist :');if(t&&t.trim()){const l={id:uid(),title:t.trim(),items:[],completedAt:null};data.lists.push(l);log('liste','Checklist créée : '+q(l.title));location.hash='list/'+l.id+'/edit';}};
   }
 
   /* ---------- Une checklist ---------- */
@@ -400,24 +411,24 @@
 
     $('tEdit').onclick=()=>{editing=!editing;vList(id);};
     $('view').querySelectorAll('li[data-k]').forEach(li=>{
-      const toggle=()=>{if(editing)return;const i=l.items[+li.dataset.k];i.done=!i.done;save();
+      const toggle=()=>{if(editing)return;const i=l.items[+li.dataset.k];i.done=!i.done;log('coche',(i.done?'☑ Coché':'☐ Décoché')+' dans '+q(l.title)+' : '+i.text);
         const all=l.items.filter(x=>!x.group);if(all.length&&all.every(x=>x.done))toast('Checklist terminée ✓');vList(id);};
       li.querySelector('.chk').onclick=toggle; li.querySelector('.itxt').onclick=toggle;
     });
     $('view').querySelectorAll('button.mini').forEach(b=>b.onclick=()=>{
       const k=+b.dataset.k,i=l.items[k];
-      if(b.dataset.act==='del'){if(confirm('Supprimer « '+(i.text||i.group)+' » ?')){l.items.splice(k,1);save();vList(id);}}
-      if(b.dataset.act==='up'&&k>0){[l.items[k-1],l.items[k]]=[l.items[k],l.items[k-1]];save();vList(id);}
+      if(b.dataset.act==='del'){if(confirm('Supprimer « '+(i.text||i.group)+' » ?')){l.items.splice(k,1);log('liste',(i.group?'Section':'Élément')+' supprimé de '+q(l.title)+' : '+(i.text||i.group));vList(id);}}
+      if(b.dataset.act==='up'&&k>0){[l.items[k-1],l.items[k]]=[l.items[k],l.items[k-1]];log('liste','Élément remonté dans '+q(l.title)+' : '+(i.text||i.group));vList(id);}
       if(b.dataset.act==='edit')itemForm(l,i);
     });
     const on=(x,f)=>{const e=$(x);if(e)e.onclick=f;};
     on('addItem',()=>itemForm(l,null));
-    on('addGroup',()=>{const g=prompt('Nom de la section :');if(g&&g.trim()){l.items.push({id:uid(),group:g.trim()});save();vList(id);}});
-    on('renList',()=>{const t=prompt('Nouveau nom :',l.title);if(t&&t.trim()){l.title=t.trim();save();vList(id);}});
-    on('delList',()=>{if(confirm('Supprimer la checklist « '+l.title+' » ?')){data.lists=data.lists.filter(x=>x!==l);save();editing=false;location.hash='checklists';}});
+    on('addGroup',()=>{const g=prompt('Nom de la section :');if(g&&g.trim()){l.items.push({id:uid(),group:g.trim()});log('liste','Section ajoutée à '+q(l.title)+' : '+g.trim());vList(id);}});
+    on('renList',()=>{const t=prompt('Nouveau nom :',l.title);if(t&&t.trim()){const o=l.title;l.title=t.trim();log('liste','Checklist renommée : '+q(o)+' → '+q(l.title));vList(id);}});
+    on('delList',()=>{if(confirm('Supprimer la checklist « '+l.title+' » ?')){data.lists=data.lists.filter(x=>x!==l);log('liste','Checklist supprimée : '+q(l.title));editing=false;location.hash='checklists';}});
     on('doneEdit',()=>{editing=false;vList(id);});
-    on('reset',()=>{if(confirm('Décocher tous les éléments ?')){l.items.forEach(i=>i.done=false);save();vList(id);}});
-    on('finish',()=>{l.completedAt=today();l.items.forEach(i=>i.done=false);save();toast('Enregistrée comme terminée le '+fmt(l.completedAt));vList(id);});
+    on('reset',()=>{if(confirm('Décocher tous les éléments ?')){l.items.forEach(i=>i.done=false);log('liste','Tout décoché dans '+q(l.title));vList(id);}});
+    on('finish',()=>{l.completedAt=today();l.items.forEach(i=>i.done=false);log('liste','✓ Checklist terminée : '+q(l.title));toast('Enregistrée comme terminée le '+fmt(l.completedAt));vList(id);});
   }
   function itemForm(l,i){
     openSheet('<div class="title">'+(i?(i.group?'Section':'Élément'):'Nouvel élément')+'</div>'+
@@ -425,7 +436,9 @@
       '<label>Texte</label><input class="inp" id="fText" value="'+esc(i?i.text:'')+'"><label>Précision (facultatif)</label><textarea class="inp" id="fNote">'+esc(i?i.note:'')+'</textarea>')+
       '<div class="btns" style="margin-top:16px"><button class="act go" id="fOk">Enregistrer</button><button class="act" id="fCancel">Annuler</button></div>',
       ()=>{const t=$('fText').value.trim();if(!t)return false;
-        if(i&&i.group)i.group=t; else if(i){i.text=t;i.note=$('fNote').value.trim();} else l.items.push({id:uid(),text:t,note:$('fNote').value.trim(),done:false});
+        if(i&&i.group){log('liste','Section renommée dans '+q(l.title)+' : '+i.group+' → '+t);i.group=t;}
+        else if(i){log('liste','Élément modifié dans '+q(l.title)+' : '+(i.text===t?t:i.text+' → '+t));i.text=t;i.note=$('fNote').value.trim();}
+        else {l.items.push({id:uid(),text:t,note:$('fNote').value.trim(),done:false});log('liste','Élément ajouté à '+q(l.title)+' : '+t);}
         save();vList(l.id);});
     setTimeout(()=>$('fText').focus(),50);
   }
@@ -445,7 +458,7 @@
     const find=id=>data.alerts.find(a=>a.id===id);
     document.querySelectorAll('[data-done]').forEach(b=>b.onclick=()=>markDone(find(b.dataset.done)));
     document.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>alertForm(find(b.dataset.edit)));
-    document.querySelectorAll('[data-ics]').forEach(b=>b.onclick=()=>downloadICS([find(b.dataset.ics)]));
+    document.querySelectorAll('[data-ics]').forEach(b=>b.onclick=()=>{const a=find(b.dataset.ics);log('export','Alerte exportée vers l\'agenda : '+q(a.title));downloadICS([a]);});
     document.querySelectorAll('[data-link]').forEach(b=>b.onclick=()=>{const l=data.lists.find(x=>x.title===b.dataset.link);location.hash=l?'list/'+l.id:'checklists';});
   }
   function vAlerts(){
@@ -457,7 +470,7 @@
     h+='<p class="note" style="margin-top:12px">Les notifications de l\'app s\'affichent quand tu l\'ouvres. Pour être prévenu même app fermée, ajoute les alertes à l\'agenda du téléphone (fichier .ics, avec répétition et rappel).</p>';
     $('view').innerHTML=h; bindAlertButtons();
     $('addAlert').onclick=()=>alertForm(null);
-    $('icsAll').onclick=()=>downloadICS(act);
+    $('icsAll').onclick=()=>{log('export','Toutes les alertes actives exportées vers l\'agenda ('+act.length+')');downloadICS(act);};
   }
   function alertForm(a){
     const e=a&&a.every;
@@ -477,8 +490,10 @@
         const u=$('aU').value,n=Math.max(1,parseInt($('aN').value)||1);
         const o=a||{id:uid(),lastDone:null};
         Object.assign(o,{title:t,due:d,every:u?{n,unit:u}:null,lead:Math.max(0,parseInt($('aL').value)||0),note:$('aNote').value.trim(),active:$('aA').checked});
-        if(!a)data.alerts.push(o); save(); render();});
-    const del=$('aDel'); if(del)del.onclick=()=>{if(confirm('Supprimer cette alerte ?')){data.alerts=data.alerts.filter(x=>x!==a);save();closeSheet();render();}};
+        if(!a){data.alerts.push(o);log('alerte','Alerte créée : '+q(t)+', échéance '+fmt(d)+(o.every?', '+everyTxt(o.every):''));}
+        else log('alerte','Alerte modifiée : '+q(t)+', échéance '+fmt(d)+(o.every?', '+everyTxt(o.every):'')+(o.active?'':' (désactivée)'));
+        save(); render();});
+    const del=$('aDel'); if(del)del.onclick=()=>{if(confirm('Supprimer cette alerte ?')){data.alerts=data.alerts.filter(x=>x!==a);log('alerte','Alerte supprimée : '+q(a.title));closeSheet();render();}};
   }
 
   /* ---------- Export agenda (.ics) ---------- */
@@ -536,26 +551,65 @@
       (perm==='denied'?'<div class="faint" style="margin-top:6px">Notifications bloquées dans les réglages du téléphone pour ce site.</div>':'')+'</div>'+
       '<h2>Sauvegarde</h2><div class="card"><div class="note">Les données restent sur ce téléphone. Exporte une sauvegarde de temps en temps (ou pour changer de téléphone).</div>'+
       '<div class="btns" style="margin-top:10px"><button class="act" id="sExp">Exporter</button><button class="act" id="sImp">Importer</button><button class="act" id="sPaste">Coller</button><input type="file" id="sFile" accept="application/json,text/plain,.json,.txt" hidden></div></div>'+
+      '<h2>Journal</h2><div class="card row" style="cursor:pointer" onclick="location.hash=\'journal\'"><div class="grow"><b>Historique horodaté</b><div class="muted">'+data.log.length+' action'+(data.log.length>1?'s':'')+' enregistrée'+(data.log.length>1?'s':'')+'</div></div><span class="faint">›</span></div>'+
       '<h2>Réinitialiser</h2><div class="card"><div class="note">Remet les checklists et alertes d\'origine. Les réglages du niveleur ne sont pas touchés.</div>'+
       '<div class="btns" style="margin-top:10px"><button class="act danger" id="sReset">Réinitialiser HoshiVan</button></div></div>'+
       '<p class="faint" style="text-align:center;margin-top:18px">HoshiVan v'+VERSION+' — données issues des notices Bavaria, Renault Trafic, Thetford et du contrat d\'extension de garantie.</p>';
     $('sN').onchange=async e=>{
-      if(e.target.checked){const p=await Notification.requestPermission();data.settings.notify=p==='granted';if(p!=='granted'){e.target.checked=false;toast('Autorisation refusée');}else{data.settings.lastNotified=null;notifyDue();}}
-      else data.settings.notify=false;
+      if(e.target.checked){const p=await Notification.requestPermission();data.settings.notify=p==='granted';if(p!=='granted'){e.target.checked=false;toast('Autorisation refusée');}else{data.settings.lastNotified=null;log('réglage','Notifications activées');notifyDue();}}
+      else {data.settings.notify=false;log('réglage','Notifications désactivées');}
       save();
     };
-    $('sExp').onclick=()=>download(new Blob([JSON.stringify({app:'hoshivan',exported:new Date().toISOString(),data},null,1)],{type:'application/json'}),'hoshivan-sauvegarde-'+today()+'.json',{textAlt:true,copy:true});
+    $('sExp').onclick=()=>{log('export','Sauvegarde exportée');download(new Blob([JSON.stringify({app:'hoshivan',exported:new Date().toISOString(),data},null,1)],{type:'application/json'}),'hoshivan-sauvegarde-'+today()+'.json',{textAlt:true,copy:true});};
     $('sImp').onclick=()=>$('sFile').click();
     const importText=t=>{
       try{const j=JSON.parse(t),d=j.data||j;if(!Array.isArray(d.lists)||!Array.isArray(d.alerts))throw 0;
-        if(confirm('Remplacer les données actuelles par cette sauvegarde'+(j.exported?' du '+new Date(j.exported).toLocaleString('fr-FR'):'')+' ?')){data=d;data.settings=data.settings||{};save();toast('Sauvegarde importée');location.hash='accueil';render();}
+        if(confirm('Remplacer les données actuelles par cette sauvegarde'+(j.exported?' du '+new Date(j.exported).toLocaleString('fr-FR'):'')+' ?')){data=d;data.settings=data.settings||{};if(!Array.isArray(data.log))data.log=[];log('import','Sauvegarde importée'+(j.exported?' (exportée le '+new Date(j.exported).toLocaleString('fr-FR')+')':''));toast('Sauvegarde importée');location.hash='accueil';render();}
         return true;}
       catch(err){toast('Sauvegarde non reconnue');return false;}};
     $('sFile').onchange=e=>{const f=e.target.files[0];if(f)f.text().then(importText);e.target.value='';};
     $('sPaste').onclick=()=>{openSheet('<div class="title">Coller une sauvegarde</div><label>Contenu copié</label><textarea class="inp" id="fText" style="min-height:160px"></textarea>'+
       '<div class="btns" style="margin-top:16px"><button class="act go" id="fOk">Importer</button><button class="act" id="fCancel">Annuler</button></div>',
       ()=>{closeSheet();importText($('fText').value);return false;});};
-    $('sReset').onclick=()=>{if(confirm('Effacer toutes tes checklists et alertes et revenir aux données d\'origine ?')){data=defaults();save();toast('Réinitialisé');location.hash='accueil';}};
+    $('sReset').onclick=()=>{if(confirm('Effacer toutes tes checklists et alertes et revenir aux données d\'origine ?')){const lg=data.log;data=defaults();data.log=lg;log('réglage','Checklists et alertes réinitialisées (données d\'origine)');toast('Réinitialisé');location.hash='accueil';}};
+  }
+
+
+  /* ---------- Journal ---------- */
+  const KLAB={coche:'Coche',liste:'Checklist',alerte:'Alerte',export:'Export',import:'Import',réglage:'Réglage',app:'App'};
+  let jFilter='',jKind='';
+  function vJournal(){
+    head('<a class="iconbtn" href="#accueil" aria-label="Retour"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></a>');
+    const kinds=[...new Set(data.log.map(e=>e.k))];
+    $('view').innerHTML='<h2>Journal</h2>'+
+      '<div class="fields"><div style="flex:2"><input class="inp" id="jQ" placeholder="Rechercher…" value="'+esc(jFilter)+'"></div>'+
+      '<div><select class="inp" id="jK"><option value="">Tout</option>'+kinds.map(k=>'<option value="'+esc(k)+'"'+(k===jKind?' selected':'')+'>'+esc(KLAB[k]||k)+'</option>').join('')+'</select></div></div>'+
+      '<div id="jList" style="margin-top:12px"></div>'+
+      '<div class="btns" style="margin-top:10px"><button class="act" id="jCsv">Exporter en CSV</button><button class="act danger" id="jClear">Vider le journal</button></div>'+
+      '<p class="note" style="margin-top:10px">Le journal est inclus dans la sauvegarde (Réglages › Exporter). '+data.log.length+' ligne'+(data.log.length>1?'s':'')+', limite '+LOG_MAX+'.</p>';
+    const draw=()=>{
+      const f=jFilter.toLowerCase();
+      const rows=data.log.filter(e=>(!jKind||e.k===jKind)&&(!f||e.m.toLowerCase().includes(f))).slice().reverse();
+      if(!rows.length){$('jList').innerHTML='<div class="card empty">Aucune action enregistrée.</div>';return;}
+      let h='',day='';
+      rows.slice(0,800).forEach(e=>{
+        const d=new Date(e.t),dl=d.toLocaleDateString('fr-FR',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+        if(dl!==day){if(day)h+='</ul></div>';day=dl;h+='<h2 style="text-transform:none">'+dl+'</h2><div class="card" style="padding:4px 14px"><ul class="items">';}
+        h+='<li style="padding:9px 2px;gap:10px"><span style="font-family:var(--num);font-size:12.5px;color:var(--mut);flex:0 0 62px">'+d.toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit',second:'2-digit'})+'</span>'+
+           '<div class="grow"><div style="font-size:14px;line-height:1.35">'+esc(e.m)+'</div><div class="faint">'+esc(KLAB[e.k]||e.k)+'</div></div></li>';
+      });
+      h+='</ul></div>'; if(rows.length>800)h+='<p class="faint" style="text-align:center">800 lignes affichées sur '+rows.length+' — affine la recherche ou exporte en CSV.</p>';
+      $('jList').innerHTML=h;
+    };
+    draw();
+    $('jQ').oninput=e=>{jFilter=e.target.value;draw();};
+    $('jK').onchange=e=>{jKind=e.target.value;draw();};
+    $('jCsv').onclick=()=>{
+      const c=v=>'"'+String(v).replace(/"/g,'""')+'"';
+      const lines=['Date;Heure;Catégorie;Action'].concat(data.log.map(e=>{const d=new Date(e.t);return [d.toLocaleDateString('fr-FR'),d.toLocaleTimeString('fr-FR'),KLAB[e.k]||e.k,e.m].map(c).join(';');}));
+      download(new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/csv'}),'hoshivan-journal-'+today()+'.csv');
+    };
+    $('jClear').onclick=()=>{if(confirm('Effacer tout le journal ? Pense à exporter une sauvegarde ou le CSV avant.')){const n=data.log.length;data.log=[];log('réglage','Journal vidé ('+n+' lignes effacées)');vJournal();}};
   }
 
   /* ---------- Notifications à l'ouverture ---------- */
