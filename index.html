@@ -158,7 +158,7 @@
 <script>
 (function(){
   'use strict';
-  const VERSION='1.2';
+  const VERSION='1.3';
   const KEY='hoshivan-data';
   const $=id=>document.getElementById(id);
   const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -210,7 +210,8 @@
           ]],
           ['Toilettes Porta Potti',[
             'Vider le réservoir de chasse d\'eau, pomper jusqu\'à ce que plus rien ne sorte',
-            'Vider et rincer le réservoir à matières'
+            'Vider et rincer le réservoir à matières',
+            ['Ou stockage en maison','Alternative : sortir les toilettes du van et les ranger au chaud (vidées et rincées), à l\'abri du gel']
           ]],
           ['Frigo, gaz, batteries (§ 8.3 – 8.5)',[
             'Frigo : thermostat sur 0, dégivrer, nettoyer et sécher',
@@ -312,6 +313,13 @@
   const q=s=>'« '+s+' »';
   if(!data||!Array.isArray(data.lists)){data=defaults();data.log=[];save();log('app','Première ouverture : données d\'origine créées');}
   if(!Array.isArray(data.log)){data.log=[];log('app','Journal activé (HoshiVan v1.2)');}
+  /* Migration v1.3 : ajoute « Ou stockage en maison » dans l'Hivernage existant (une seule fois) */
+  (function(){
+    const l=data.lists.find(x=>x.title==='Hivernage'); if(!l||l.items.some(i=>i.text==='Ou stockage en maison'))return;
+    const k=l.items.findIndex(i=>i.text==='Vider et rincer le réservoir à matières'); if(k<0)return;
+    l.items.splice(k+1,0,{id:uid(),text:'Ou stockage en maison',note:'Alternative : sortir les toilettes du van et les ranger au chaud (vidées et rincées), à l\'abri du gel',done:false});
+    log('liste','Élément ajouté à « Hivernage » : Ou stockage en maison (mise à jour de l\'app)');
+  })();
   function save(){try{localStorage.setItem(KEY,JSON.stringify(data));}catch(e){toast('Impossible d\'enregistrer (stockage plein ?)');}}
   // Demande au navigateur de ne pas effacer les données en cas de manque de place
   if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
