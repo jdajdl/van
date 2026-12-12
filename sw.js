@@ -1,5 +1,5 @@
 // Service worker HoshiVan : cache hors-ligne de l'accueil, du niveleur et des icônes.
-const CACHE = 'hoshivan-v8';
+const CACHE = 'hoshivan-v9';
 const ASSETS = [
   './', './index.html', './niveleur.html', './manifest.webmanifest',
   './icon-192.png', './icon-512.png', './apple-touch-icon.png',
