@@ -158,7 +158,7 @@
 <script>
 (function(){
   'use strict';
-  const VERSION='1.4';
+  const VERSION='1.5';
   const KEY='hoshivan-data';
   const $=id=>document.getElementById(id);
   const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -359,15 +359,18 @@
   function route(){const h=location.hash.slice(1)||'accueil';const [v,arg]=h.split('/');return {v,arg};}
   window.addEventListener('hashchange',render);
 
+  const scroller=()=>$('view').parentElement;   // <main> est l'élément qui défile
+  let lastKey=null;
   function render(){
     const {v,arg}=route();
+    const key=v+'/'+(arg||''), y0=scroller().scrollTop;   // on garde la position de défilement tant qu'on reste sur la même page
     document.querySelectorAll('nav.tabs a[data-tab]').forEach(a=>a.classList.toggle('sel',a.dataset.tab===(v==='list'?'checklists':v)));
     $('headActions').innerHTML='';
     ({accueil:vHome,checklists:vLists,list:()=>vList(arg),alertes:vAlerts,reglages:vSettings,journal:vJournal}[v]||vHome)();
     const n=pending().length;
     const dot=$('alertDot'); dot.textContent=n; dot.style.display=n?'grid':'none';
     if('setAppBadge' in navigator){ (n?navigator.setAppBadge(n):navigator.clearAppBadge()).catch(()=>{}); }
-    $('view').parentElement.parentElement.scrollTop=0;
+    scroller().scrollTop=(key===lastKey)?y0:0; lastKey=key;
   }
   function head(html){$('headActions').innerHTML=html;}
   const GEAR='<a class="iconbtn" href="#reglages" aria-label="Réglages"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg></a>';
@@ -400,7 +403,8 @@
 
   /* ---------- Une checklist ---------- */
   let editing=false,lastList=null;
-  function vList(id){
+  function vList(id){const sc=scroller(),y=sc.scrollTop;vListInner(id);sc.scrollTop=y;}
+  function vListInner(id){
     if(id!==lastList){editing=false;lastList=id;}
     const l=data.lists.find(x=>x.id===id); if(!l){location.hash='checklists';return;}
     if(location.hash.endsWith('/edit')){editing=true;history.replaceState(null,'','#list/'+id);}
